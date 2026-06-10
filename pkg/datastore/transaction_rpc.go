@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sdcio/data-server/pkg/cache"
 	targettypes "github.com/sdcio/data-server/pkg/datastore/target/types"
 	"github.com/sdcio/data-server/pkg/datastore/types"
 	"github.com/sdcio/data-server/pkg/tree"
@@ -62,6 +63,9 @@ func (d *Datastore) SdcpbTransactionIntentToInternalTI(ctx context.Context, req 
 			ti.AddRevertPaths(req.GetRevertPaths()...)
 		}
 	}
+
+	ti.SetSensitivePaths(req.GetSensitivePaths())
+
 	// convert the sdcpb.updates to tree.UpdateSlice
 	Updates, err := treetypes.ExpandAndConvertIntent(ctx, d.schemaClient, req.GetIntent(), req.GetPriority(), req.GetUpdate(), time.Now().Unix())
 	if err != nil {
@@ -155,30 +159,47 @@ func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transa
 	return nil
 }
 
-func (d *Datastore) LoadAllButRunningIntents(ctx context.Context, root *tree.RootEntry) ([]string, error) {
-	log := logger.FromContext(ctx)
-	// Releases the cache producer when returning before all intents are consumed.
+// forEachIntent streams every intent from cc (excluding any names in exclude)
+// and calls fn for each one. It returns the first error from fn or from the
+// cache stream, and cancels the producer when returning early.
+func forEachIntent(
+	ctx context.Context,
+	cc cache.CacheClientBound,
+	exclude []string,
+	fn func(*tree_persist.Intent) error,
+) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	intentNames := []string{}
 	intentChan := make(chan *tree_persist.Intent)
 	errChan := make(chan error, 1)
-
-	go d.cacheClient.IntentGetAll(ctx, []string{consts.RunningIntentName}, intentChan, errChan)
+	go cc.IntentGetAll(ctx, exclude, intentChan, errChan)
 
 	for intent := range intentChan {
-		log.V(logger.VDebug).Info("adding intent to tree", "intent", intent.GetIntentName())
-		log.V(logger.VTrace).Info("adding intent to tree", "intent", intent.GetIntentName(), "content", utils.ProtoJSON(intent))
-
-		intentNames = append(intentNames, intent.GetIntentName())
-		protoLoader := treeproto.NewProtoTreeImporter(intent)
-		_, err := root.ImportConfig(ctx, nil, protoLoader, treetypes.NewUpdateInsertFlags(), d.taskPool)
-		if err != nil {
-			return nil, err
+		if err := fn(intent); err != nil {
+			return err
 		}
 	}
 	if err, ok := <-errChan; ok {
+		return err
+	}
+	return nil
+}
+
+// LoadAllButRunningIntents streams all non-running intents from cache and imports
+// each into root. Returns the list of loaded intent names.
+func (d *Datastore) LoadAllButRunningIntents(ctx context.Context, root *tree.RootEntry) ([]string, error) {
+	log := logger.FromContext(ctx)
+	intentNames := []string{}
+	err := forEachIntent(ctx, d.cacheClient, []string{consts.RunningIntentName}, func(intent *tree_persist.Intent) error {
+		log.V(logger.VDebug).Info("adding intent to tree", "intent", intent.GetIntentName())
+		log.V(logger.VTrace).Info("adding intent to tree", "intent", intent.GetIntentName(), "content", utils.ProtoJSON(intent))
+		intentNames = append(intentNames, intent.GetIntentName())
+		protoLoader := treeproto.NewProtoTreeImporter(intent)
+		_, err := root.ImportConfig(ctx, nil, protoLoader, treetypes.NewUpdateInsertFlags(), d.taskPool)
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
 	return intentNames, nil
@@ -364,15 +385,18 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 			if err != nil {
 				return fmt.Errorf("failed deleting intent %s from the intended store for %s: %w", intent.GetName(), d.Name(), err)
 			}
+			d.sensitivePathIndex.Delete(intent.GetName())
 			log.V(logger.VDebug).Info("delete intent from cache")
 			continue
 		case err != nil:
 			return fmt.Errorf("failed exporting intent %s for the intended store for %s: %w", intent.GetName(), d.Name(), err)
 		}
+		protoIntent.SensitivePaths = intent.GetSensitivePaths()
 		err = d.cacheClient.IntentModify(ctx, protoIntent)
 		if err != nil {
 			return fmt.Errorf("failed updating intent %s in the intended store for %s: %w", intent.GetName(), d.Name(), err)
 		}
+		d.sensitivePathIndex.Set(intent.GetName(), intent.GetSensitivePaths())
 	}
 
 	// OPTIMISTIC WRITEBACK TO RUNNING / syncTree

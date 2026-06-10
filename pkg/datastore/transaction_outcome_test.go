@@ -984,7 +984,7 @@ func TestTransactionSet_TwoOrphanDeletesShadowingALowerIntentPushTheLowerValue(t
 // runningValue returns the value of the leaf at xpath in Running, or "".
 func (f *outcomeFixture) runningValue(t *testing.T, xpath string) string {
 	t.Helper()
-	running, err := f.ds.GetIntent(context.Background(), consts.RunningIntentName)
+	running, err := f.ds.GetIntent(context.Background(), consts.RunningIntentName, true)
 	if err != nil {
 		t.Fatal(err)
 	}
