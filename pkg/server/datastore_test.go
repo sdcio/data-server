@@ -28,11 +28,11 @@ import (
 	"github.com/sdcio/data-server/mocks/mockcacheclient"
 	"github.com/sdcio/data-server/pkg/config"
 	schemaClient "github.com/sdcio/data-server/pkg/datastore/clients/schema"
+	"github.com/sdcio/data-server/pkg/tree/importer"
 	"github.com/sdcio/data-server/pkg/utils"
 	"github.com/sdcio/data-server/pkg/utils/testhelper"
 	logf "github.com/sdcio/logger"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
-	"github.com/sdcio/sdc-protos/tree_persist"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -60,7 +60,7 @@ func newTestServer(t *testing.T) *Server {
 	// populateSensitivePathIndex streams all intents at datastore startup.
 	mockCC.EXPECT().
 		InstanceIntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ string, _ []string, intentChan chan<- *tree_persist.Intent, errChan chan<- error) {
+		DoAndReturn(func(_ context.Context, _ string, _ []string, intentChan chan<- importer.ImportConfigAdapter, errChan chan<- error) {
 			close(intentChan)
 			close(errChan)
 		}).

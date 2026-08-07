@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sdcio/cache/pkg/config"
+	"github.com/sdcio/data-server/pkg/tree/importer"
 	"github.com/sdcio/sdc-protos/tree_persist"
 )
 
@@ -31,7 +32,7 @@ func TestLocalCache_InstanceIntentGetAll_AbandonedReleasesStore(t *testing.T) {
 			}
 
 			getCtx, cancel := context.WithCancel(ctx)
-			intentChan := make(chan *tree_persist.Intent)
+			intentChan := make(chan importer.ImportConfigAdapter)
 			errChan := make(chan error, errCap)
 			streamDone := make(chan struct{})
 			go func() {
@@ -92,7 +93,7 @@ func TestLocalCache_InstanceIntentGetAll_UnmarshalErrorReleasesStore(t *testing.
 	// Unbuffered errChan with no reader yet: the store stream must still be released immediately.
 	getCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	intentChan := make(chan *tree_persist.Intent)
+	intentChan := make(chan importer.ImportConfigAdapter)
 	errChan := make(chan error)
 	streamDone := make(chan struct{})
 	go func() {
