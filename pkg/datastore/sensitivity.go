@@ -6,6 +6,7 @@ import (
 	"github.com/sdcio/data-server/pkg/cache"
 	"github.com/sdcio/data-server/pkg/datastore/types"
 	"github.com/sdcio/data-server/pkg/tree/api"
+	"github.com/sdcio/data-server/pkg/tree/consts"
 	"github.com/sdcio/data-server/pkg/tree/importer"
 	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/sensitive"
@@ -36,7 +37,7 @@ func (s *northboundSensitivity) Rebuild(ctx context.Context, cc cache.CacheClien
 	if s == nil || s.index == nil {
 		return nil
 	}
-	return forEachIntent(ctx, cc, nil, func(intent importer.ImportConfigAdapter) error {
+	return forEachIntent(ctx, cc, []string{consts.RunningIntentName}, func(intent importer.ImportConfigAdapter) error {
 		if len(intent.GetSensitivePaths()) > 0 {
 			s.index.Set(intent.GetName(), intent.GetSensitivePaths())
 		}
