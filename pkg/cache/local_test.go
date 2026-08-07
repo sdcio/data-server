@@ -7,17 +7,112 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sdcio/cache/pkg/config"
+	"github.com/google/go-cmp/cmp"
+	cacheconfig "github.com/sdcio/cache/pkg/config"
+	"github.com/sdcio/data-server/pkg/tree/consts"
 	"github.com/sdcio/data-server/pkg/tree/importer"
 	"github.com/sdcio/sdc-protos/tree_persist"
+	"google.golang.org/protobuf/testing/protocmp"
 )
+
+func newTestLocalCache(t *testing.T) *LocalCache {
+	t.Helper()
+	c, err := NewLocalCache(&cacheconfig.CacheConfig{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewLocalCache: %v", err)
+	}
+	lc, ok := c.(*LocalCache)
+	if !ok {
+		t.Fatalf("NewLocalCache did not return *LocalCache")
+	}
+	return lc
+}
+
+// TestLocalCache_RunningRoundTrip verifies InstanceRunningModify/InstanceRunningGet
+// are thin passthroughs to the same disk-backed store InstanceIntentGet/Modify use,
+// so the local backend's on-disk behavior for "running" is unchanged by the split.
+func TestLocalCache_RunningRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	lc := newTestLocalCache(t)
+
+	const cacheName = "ds1"
+	if err := lc.InstanceCreate(ctx, cacheName); err != nil {
+		t.Fatalf("InstanceCreate: %v", err)
+	}
+
+	want := &tree_persist.Intent{
+		IntentName: consts.RunningIntentName,
+		Priority:   consts.RunningValuesPrio,
+		Root: &tree_persist.TreeElement{
+			Name: "root",
+		},
+	}
+
+	if err := lc.InstanceRunningModify(ctx, cacheName, want); err != nil {
+		t.Fatalf("InstanceRunningModify: %v", err)
+	}
+
+	got, err := lc.InstanceRunningGet(ctx, cacheName)
+	if err != nil {
+		t.Fatalf("InstanceRunningGet: %v", err)
+	}
+
+	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+		t.Errorf("InstanceRunningGet mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestLocalCache_RunningExcludedFromIntentGetAll verifies that once callers ask
+// for real intents via InstanceIntentGetAll with running explicitly excluded (the
+// pattern every real call site now uses), "running" never shows up, even though
+// LocalCache still persists it in the same underlying disk-backed store.
+func TestLocalCache_RunningExcludedFromIntentGetAll(t *testing.T) {
+	ctx := context.Background()
+	lc := newTestLocalCache(t)
+
+	const cacheName = "ds1"
+	if err := lc.InstanceCreate(ctx, cacheName); err != nil {
+		t.Fatalf("InstanceCreate: %v", err)
+	}
+
+	if err := lc.InstanceRunningModify(ctx, cacheName, &tree_persist.Intent{
+		IntentName: consts.RunningIntentName,
+		Priority:   consts.RunningValuesPrio,
+	}); err != nil {
+		t.Fatalf("InstanceRunningModify: %v", err)
+	}
+
+	realIntent := &tree_persist.Intent{
+		IntentName: "intent1",
+		Priority:   10,
+	}
+	if err := lc.InstanceIntentModify(ctx, cacheName, realIntent); err != nil {
+		t.Fatalf("InstanceIntentModify: %v", err)
+	}
+
+	intentChan := make(chan importer.ImportConfigAdapter)
+	errChan := make(chan error, 1)
+	go lc.InstanceIntentGetAll(ctx, cacheName, []string{consts.RunningIntentName}, intentChan, errChan)
+
+	var names []string
+	for intent := range intentChan {
+		names = append(names, intent.GetName())
+	}
+	if err := <-errChan; err != nil {
+		t.Fatalf("InstanceIntentGetAll: %v", err)
+	}
+
+	if diff := cmp.Diff([]string{"intent1"}, names); diff != "" {
+		t.Errorf("InstanceIntentGetAll names mismatch (-want +got):\n%s", diff)
+	}
+}
 
 // An abandoned InstanceIntentGetAll must exit cleanly and release the store for both buffered and unbuffered errChan.
 func TestLocalCache_InstanceIntentGetAll_AbandonedReleasesStore(t *testing.T) {
 	for _, errCap := range []int{0, 1} {
 		t.Run(fmt.Sprintf("errChanCap=%d", errCap), func(t *testing.T) {
 			ctx := context.Background()
-			c, err := NewLocalCache(&config.CacheConfig{Dir: t.TempDir()})
+			c, err := NewLocalCache(&cacheconfig.CacheConfig{Dir: t.TempDir()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +166,7 @@ func TestLocalCache_InstanceIntentGetAll_AbandonedReleasesStore(t *testing.T) {
 
 func TestLocalCache_InstanceIntentGetAll_UnmarshalErrorReleasesStore(t *testing.T) {
 	ctx := context.Background()
-	raw, err := NewLocalCache(&config.CacheConfig{Dir: t.TempDir()})
+	raw, err := NewLocalCache(&cacheconfig.CacheConfig{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

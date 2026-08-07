@@ -456,7 +456,7 @@ func (d *Datastore) writeBackSyncTree(ctx context.Context, updates api.LeafVaria
 		log.Info("writeback synctree", "content", utils.ProtoJSON(newRunningIntent))
 	}
 
-	if err := d.cacheClient.IntentModify(ctx, newRunningIntent); err != nil {
+	if err := d.cacheClient.RunningModify(ctx, newRunningIntent); err != nil {
 		return fmt.Errorf("failed updating the running store for %s: %w", d.Name(), err)
 	}
 	d.syncTree = newSyncTree
