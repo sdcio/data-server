@@ -33,7 +33,7 @@ func (s *northboundSensitivity) checker() sensitive.PathChecker {
 
 // Rebuild loads every cached intent's sensitive_paths into the live index once
 // at datastore startup, before the first northbound read.
-func (s *northboundSensitivity) Rebuild(ctx context.Context, cc cache.CacheClientBound) error {
+func (s *northboundSensitivity) Rebuild(ctx context.Context, cc cache.BoundIntentReader) error {
 	if s == nil || s.index == nil {
 		return nil
 	}
