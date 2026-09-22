@@ -37,7 +37,7 @@ func (s *northboundSensitivity) Rebuild(ctx context.Context, cc cache.BoundInten
 	if s == nil || s.index == nil {
 		return nil
 	}
-	return forEachIntent(ctx, cc, []string{consts.RunningIntentName}, func(intent importer.ImportConfigAdapter) error {
+	return forEachIntent(ctx, cc, []string{consts.RunningIntentName}, func(intent importer.IntentAdapter) error {
 		if len(intent.GetSensitivePaths()) > 0 {
 			s.index.Set(intent.GetName(), intent.GetSensitivePaths())
 		}
