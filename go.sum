@@ -195,6 +195,8 @@ github.com/sdcio/sdc-protos v0.0.57 h1:G7dyja3hgKEm6FU0XOAbzrYpCT41rZqxJ9ahPIgUY
 github.com/sdcio/sdc-protos v0.0.57/go.mod h1:tvPQh29ZhMJPyHPdRcorkP1mnLS9lptJTQ782wiTlmY=
 github.com/sdcio/sdc-protos v0.0.58-0.20261215120059-03ed1253deff h1:q453OyWL5cDt4yeW0I7sdEeTYp2znagzXwH55rNCKWU=
 github.com/sdcio/sdc-protos v0.0.58-0.20261215120059-03ed1253deff/go.mod h1:tvPQh29ZhMJPyHPdRcorkP1mnLS9lptJTQ782wiTlmY=
+github.com/sdcio/sdc-protos v0.0.58-0.20261215120059-471e3b707e7f h1:iZfpvVF5ULI99vkvyFoa2YAfCe7hlaoka0huStCp1m0=
+github.com/sdcio/sdc-protos v0.0.58-0.20261215120059-471e3b707e7f/go.mod h1:tvPQh29ZhMJPyHPdRcorkP1mnLS9lptJTQ782wiTlmY=
 github.com/sdcio/sdc-protos v0.0.58-0.20261215120059-ce10130a70b1 h1:OsKZzn3ZyfqvLCbBpJLI/wvyuA65EZWBS0J7gzTlXx8=
 github.com/sdcio/sdc-protos v0.0.58-0.20261215120059-ce10130a70b1/go.mod h1:tvPQh29ZhMJPyHPdRcorkP1mnLS9lptJTQ782wiTlmY=
 github.com/sdcio/yang-parser v0.0.12 h1:RSSeqfAOIsJx5Lno5u4/ezyOmQYUduQ22rBfU/mtpJ4=
