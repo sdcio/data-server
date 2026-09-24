@@ -29,7 +29,6 @@ import (
 	targetTypes "github.com/sdcio/data-server/pkg/datastore/target/types"
 	"github.com/sdcio/data-server/pkg/pool"
 	"github.com/sdcio/data-server/pkg/utils"
-	dsutils "github.com/sdcio/data-server/pkg/utils"
 	logf "github.com/sdcio/logger"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 
@@ -46,7 +45,7 @@ type gnmiTarget struct {
 	cfg             *config.SBI
 	syncs           map[string]GnmiSync
 	runningStore    targetTypes.RunningStore
-	schemaClient    dsutils.SchemaClientBound
+	schemaClient    utils.SchemaClientBound
 	taskpoolFactory pool.VirtualPoolFactory
 	// lockRetry bounds the wait for a device datastore locked by another
 	// entity; the zero value uses targetTypes.DefaultLockRetry.
@@ -57,7 +56,7 @@ type gnmiTarget struct {
 	shapeGetRequest func(*gnmi.GetRequest)
 }
 
-func NewTarget(ctx context.Context, name string, cfg *config.SBI, runningStore targetTypes.RunningStore, schemaClient dsutils.SchemaClientBound, taskpoolFactory pool.VirtualPoolFactory, opts ...grpc.DialOption) (*gnmiTarget, error) {
+func NewTarget(ctx context.Context, name string, cfg *config.SBI, runningStore targetTypes.RunningStore, schemaClient utils.SchemaClientBound, taskpoolFactory pool.VirtualPoolFactory, opts ...grpc.DialOption) (*gnmiTarget, error) {
 	tc := &types.TargetConfig{
 		Name:       name,
 		Address:    fmt.Sprintf("%s:%d", cfg.Address, cfg.Port),
