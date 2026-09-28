@@ -47,8 +47,30 @@ func (c *Converter) ExpandUpdates(ctx context.Context, updates []*sdcpb.Update) 
 func (c *Converter) ExpandUpdate(ctx context.Context, upd *sdcpb.Update) ([]*sdcpb.Update, error) {
 	log := logger.FromContext(ctx)
 	upds := make([]*sdcpb.Update, 0)
-	rsp, err := c.schemaClientBound.GetSchemaSdcpbPath(ctx, upd.GetPath())
+
+	var jsonDecoded any
+	var hasJSON bool
+	if upd.GetValue() != nil {
+		switch upd.GetValue().Value.(type) {
+		case *sdcpb.TypedValue_JsonIetfVal, *sdcpb.TypedValue_JsonVal:
+			var err error
+			jsonDecoded, err = decodeUpdateJSON(upd)
+			if err != nil {
+				return nil, err
+			}
+			hasJSON = true
+			if m, ok := jsonDecoded.(map[string]any); ok {
+				if err := anchorRootModuleFromJSONIETF(upd.GetPath(), m); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+
+	lookupPath := PathForSchemaLookup(upd.GetPath())
+	rsp, err := c.schemaClientBound.GetSchemaSdcpbPath(ctx, lookupPath)
 	if err != nil {
+		LogIngressExpandFailure(ctx, upd, jsonDecoded, err)
 		return nil, err
 	}
 
@@ -80,7 +102,7 @@ func (c *Converter) ExpandUpdate(ctx context.Context, upd *sdcpb.Update) ([]*sdc
 
 					// adjust path
 					newUpd.Path.Elem = append(newUpd.Path.Elem, &sdcpb.PathElem{Name: k})
-					rsp, err := c.schemaClientBound.GetSchemaSdcpbPath(ctx, newUpd.GetPath())
+					rsp, err := c.schemaClientBound.GetSchemaSdcpbPath(ctx, PathForSchemaLookup(newUpd.GetPath()))
 					if err != nil {
 						return nil, err
 					}
@@ -95,17 +117,23 @@ func (c *Converter) ExpandUpdate(ctx context.Context, upd *sdcpb.Update) ([]*sdc
 			}
 			return nil, nil
 		}
-		v, isJSON, err := decodeJSONValue(upd.GetValue())
-		if err != nil {
-			return nil, err
-		}
-		if !isJSON {
-			return []*sdcpb.Update{upd}, nil
+		var v any
+		if hasJSON {
+			v = jsonDecoded
+		} else {
+			var isJSON bool
+			var err error
+			v, isJSON, err = decodeJSONValue(upd.GetValue())
+			if err != nil {
+				return nil, err
+			}
+			if !isJSON {
+				return []*sdcpb.Update{upd}, nil
+			}
 		}
 		if v == nil {
 			return nil, nil
 		}
-		// log.Debugf("update has jsonVal: %T, %v\n", v, v)
 		rs, err := c.ExpandContainerValue(ctx, upd.GetPath(), v, rsp)
 		if err != nil {
 			return nil, err
@@ -274,6 +302,10 @@ func (c *Converter) ExpandContainerValue(ctx context.Context, p *sdcpb.Path, jv 
 						Value: &sdcpb.TypedValue_EmptyVal{},
 					}
 				default:
+					schemaRsp, err := c.schemaClientBound.GetSchemaSdcpbPath(ctx, PathForSchemaLookup(np))
+					if err != nil {
+						return nil, err
+					}
 					upd.Value, err = sdcpb.SchemaElemToTV(schemaRsp.GetSchema(), fmt.Sprintf("%v", v), 0)
 					if err != nil {
 						return nil, err
@@ -332,7 +364,7 @@ func (c *Converter) ExpandContainerValue(ctx context.Context, p *sdcpb.Path, jv 
 			case string: // child container
 				// log.Debugf("handling child container %s", item)
 				np := pathForChildContainer(p, cs, k, item)
-				rsp, err := c.schemaClientBound.GetSchemaSdcpbPath(ctx, np)
+				rsp, err := c.schemaClientBound.GetSchemaSdcpbPath(ctx, PathForSchemaLookup(np))
 				if err != nil {
 					return nil, err
 				}
