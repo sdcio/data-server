@@ -89,6 +89,8 @@ type Entry interface {
 	// GetTreeContext returns the TreeContext of the Entry, which holds global information about the tree
 	// and is used for certain operations that require access to this global information.
 	GetTreeContext() TreeContext
+	GetDeletePathCoverages() []*DeletePathPrio
+	SetDeletePathCoverages([]*DeletePathPrio)
 	// ChoicesResolvers returns the choice case resolvers for the entry, if any
 	ChoicesResolvers() ChoiceResolvers
 }
@@ -100,26 +102,40 @@ const (
 	DescendMethodActiveChilds
 )
 
-type HighestPrecedenceFilter func(le *LeafEntry) bool
+type HighestPrecedenceFilter uint8
 
-func HighestPrecedenceFilterAll(le *LeafEntry) bool {
-	return true
-}
-func HighestPrecedenceFilterWithoutNew(le *LeafEntry) bool {
-	return !le.GetNewFlag()
-}
-func HighestPrecedenceFilterWithoutDeleted(le *LeafEntry) bool {
-	return !le.GetDeleteFlag()
+const (
+	HighestPrecedenceFilterAll HighestPrecedenceFilter = iota
+	HighestPrecedenceFilterWithoutNew
+	HighestPrecedenceFilterWithoutDeleted
+	// HighestPrecedenceFilterRunning keeps the running variant, the content the
+	// device holds.
+	HighestPrecedenceFilterRunning
+	// HighestPrecedenceFilterOrphaned keeps variants removed from the intended
+	// store only (orphan delete), whose value stays on the device.
+	HighestPrecedenceFilterOrphaned
+)
+
+// keeps reports whether the filter keeps a stored variant. covered marks a
+// variant whose owner has a covering delete-path intent, which acts as an
+// explicit delete of that variant.
+func (f HighestPrecedenceFilter) keeps(le *LeafEntry, covered bool) bool {
+	switch f {
+	case HighestPrecedenceFilterWithoutNew:
+		return covered || !le.GetNewFlag()
+	case HighestPrecedenceFilterWithoutDeleted:
+		return !covered && !le.GetDeleteFlag()
+	case HighestPrecedenceFilterRunning:
+		return le.Owner() == treeconsts.RunningIntentName
+	case HighestPrecedenceFilterOrphaned:
+		return le.GetDeleteOnlyIntendedFlag() && (covered || le.GetDeleteFlag())
+	default:
+		return true
+	}
 }
 
-// HighestPrecedenceFilterRunning keeps the running variant, the content the
-// device holds.
-func HighestPrecedenceFilterRunning(le *LeafEntry) bool {
-	return le.Owner() == treeconsts.RunningIntentName
-}
-
-// HighestPrecedenceFilterOrphaned keeps variants removed from the intended store
-// only (orphan delete), whose value stays on the device.
-func HighestPrecedenceFilterOrphaned(le *LeafEntry) bool {
-	return le.GetDeleteFlag() && le.GetDeleteOnlyIntendedFlag()
+// keepsCoverage reports whether the filter keeps a virtual explicit-delete
+// variant for a covering delete-path intent whose owner has no stored variant.
+func (f HighestPrecedenceFilter) keepsCoverage() bool {
+	return f == HighestPrecedenceFilterAll || f == HighestPrecedenceFilterWithoutNew
 }
