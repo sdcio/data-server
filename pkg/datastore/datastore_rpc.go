@@ -19,7 +19,6 @@ import (
 	"errors"
 	"runtime"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	sdccache "github.com/sdcio/cache/pkg/cache"
@@ -77,12 +76,8 @@ type Datastore struct {
 	// syncTreeLockHoldReporter is set by sync benchmarks to record ApplyToRunning write-lock hold time.
 	syncTreeLockHoldReporter func(time.Duration)
 
-	// outstandingDriftRevert is set when a drift revert is needed or failed; cleared after a successful revert apply.
-	outstandingDriftRevert atomic.Bool
-
-	// driftRevertPaths remembers paths last evaluated for revert (for outstanding retries).
-	driftRevertPathsMu sync.Mutex
-	driftRevertPaths   []*sdcpb.Path
+	// driftRevert tracks an unfinished drift revert (marker + paths) for retries on later syncs.
+	driftRevert driftRevertState
 
 	taskPool *pool.SharedTaskPool
 }
