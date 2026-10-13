@@ -17,7 +17,7 @@ import (
 	schemaClient "github.com/sdcio/data-server/pkg/datastore/clients/schema"
 	"github.com/sdcio/data-server/pkg/tree/importer"
 	treeproto "github.com/sdcio/data-server/pkg/tree/importer/proto"
-	treetypes "github.com/sdcio/data-server/pkg/tree/types"
+	"github.com/sdcio/data-server/pkg/tree/sensitive"
 )
 
 func TestDeleteReleasesSchemaOnlyAfterCacheCleanup(t *testing.T) {
@@ -65,11 +65,9 @@ func TestDeleteReleasesSchemaOnlyAfterCacheCleanup(t *testing.T) {
 	readSchema(probe, fresh)
 }
 
-// TestPopulateSensitivePathIndex_NarrowIntentReader verifies
-// populateSensitivePathIndex loads sensitive_paths from every intent that
-// declares them, skipping intents with none. It is built against a
-// MockBoundIntentReader — not the full MockCacheClientBound — since
-// populateSensitivePathIndex only ever reads real Intents via forEachIntent.
+// TestPopulateSensitivePathIndex_NarrowIntentReader loads sensitive paths from
+// intents that declare them and skips intents with none. The reader is a
+// BoundIntentReader; the index only needs intent reads.
 func TestPopulateSensitivePathIndex_NarrowIntentReader(t *testing.T) {
 	ctx := context.Background()
 	ctrl := gomock.NewController(t)
@@ -91,7 +89,7 @@ func TestPopulateSensitivePathIndex_NarrowIntentReader(t *testing.T) {
 			close(errChan)
 		})
 
-	s := treetypes.NewSensitivePathIndex()
+	s := sensitive.NewPathIndex()
 	if err := populateSensitivePathIndex(ctx, s, reader); err != nil {
 		t.Fatalf("populateSensitivePathIndex() error = %v", err)
 	}
