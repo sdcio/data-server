@@ -155,6 +155,25 @@ func (c *Converter) ExpandUpdate(ctx context.Context, upd *sdcpb.Update) ([]*sdc
 		if isJSON && v == nil {
 			return nil, nil
 		}
+		if isJSON {
+			arr, ok := v.([]any)
+			if !ok {
+				return nil, fmt.Errorf("leaflist %s expects JSON array, got %T", upd.GetPath().ToXPath(false), v)
+			}
+			elems := make([]*sdcpb.TypedValue, 0, len(arr))
+			for _, item := range arr {
+				elemTV, err := sdcpb.ConvertJsonValueToTv(item, rsp.Leaflist.GetType())
+				if err != nil {
+					return nil, err
+				}
+				elems = append(elems, elemTV)
+			}
+			upd.Value = &sdcpb.TypedValue{
+				Value: &sdcpb.TypedValue_LeaflistVal{
+					LeaflistVal: &sdcpb.ScalarArray{Element: elems},
+				},
+			}
+		}
 		upds = append(upds, upd)
 		return upds, nil
 	}
