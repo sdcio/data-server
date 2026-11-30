@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -378,5 +379,56 @@ func Test_Lock_ClassifiesLockHeldBySessionID_OverSSH(t *testing.T) {
 	}
 	if errors.Is(err, nctypes.ErrLockHeld) {
 		t.Errorf("dirty candidate without session-id must not match ErrLockHeld, got %v", err)
+	}
+}
+
+func Test_Lock_ClassifiesLockHeldByOwnSession_OverSSH(t *testing.T) {
+	s := newFakeNetconfServer(t)
+	d := newTestTarget(t, s, 5*time.Second)
+	defer closeWithin(t, d, time.Second)
+
+	// the fake server announces session-id 1 in its hello
+	s.setReplyBody(`<rpc-error>` +
+		`<error-type>protocol</error-type>` +
+		`<error-tag>lock-denied</error-tag>` +
+		`<error-severity>error</error-severity>` +
+		`<error-info><session-id>1</session-id></error-info>` +
+		`</rpc-error>`)
+	_, err := d.Lock("candidate")
+	if !errors.Is(err, nctypes.ErrLockHeldBySelf) {
+		t.Fatalf("Lock held by own session: error = %v, want ErrLockHeldBySelf", err)
+	}
+	if errors.Is(err, nctypes.ErrLockHeld) {
+		t.Errorf("own-session lock must not match ErrLockHeld, got %v", err)
+	}
+}
+
+func Test_ConcurrentRPCs_UseDistinctMessageIDs(t *testing.T) {
+	s := newFakeNetconfServer(t)
+	d := newTestTarget(t, s, 5*time.Second)
+	defer closeWithin(t, d, time.Second)
+
+	const workers, perWorker = 8, 25
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*perWorker)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range perWorker {
+				if _, err := d.GetConfig("running", ""); err != nil {
+					errs <- err
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Errorf("concurrent GetConfig: %v", err)
+	}
+	if dups := s.duplicateIDs(); len(dups) > 0 {
+		t.Errorf("message-ids reused across concurrent RPCs: %v", dups)
 	}
 }

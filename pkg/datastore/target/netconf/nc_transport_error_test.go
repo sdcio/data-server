@@ -83,6 +83,15 @@ func testSBIConfig() *config.SBI {
 	}
 }
 
+// testLockRetry keeps lock-denied retries fast enough for unit tests.
+func testLockRetry() lockRetryPolicy {
+	return lockRetryPolicy{
+		budget:         200 * time.Millisecond,
+		initialBackoff: time.Millisecond,
+		maxBackoff:     5 * time.Millisecond,
+	}
+}
+
 // failingDriverFactory keeps background reconnects from dialing anything.
 func failingDriverFactory(*config.SBI) (Driver, error) { return nil, errors.New("no device") }
 
@@ -653,6 +662,11 @@ type fakeCandidateDriver struct {
 	unlockErr    error
 	lockErr      error
 	retryLockErr error
+
+	// releaseOtherLockAfter, when positive, releases a lock held by another
+	// session after that many denied Lock attempts.
+	releaseOtherLockAfter int
+	lockAttempts          int
 }
 
 func newFakeCandidateDriver() *fakeCandidateDriver {
@@ -707,6 +721,10 @@ func (f *fakeCandidateDriver) Close() error {
 func (f *fakeCandidateDriver) Lock(target string) (*nctypes.NetconfResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lockAttempts++
+	if f.lockedBy == lockOtherSession && f.releaseOtherLockAfter > 0 && f.lockAttempts > f.releaseOtherLockAfter {
+		f.lockedBy = lockNone
+	}
 	if f.lockErr != nil {
 		err := f.lockErr
 		f.lockErr = nil
@@ -896,7 +914,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 		}
 	})
 
-	t.Run("lock held by another session fails without wiping candidate", func(t *testing.T) {
+	t.Run("lock held by another session beyond the retry budget fails without wiping candidate", func(t *testing.T) {
 		dev := newFakeCandidateDriver()
 		dev.lockedBy = lockOtherSession
 		dev.candidate = "<operator-uncommitted/>"
@@ -907,17 +925,104 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 			driver:    dev,
 			sbiConfig: testSBIConfig(),
 			newDriver: failingDriverFactory,
+			lockRetry: testLockRetry(),
 		}
 
 		_, err := tr.Set(context.Background(), newFakeTargetSource())
 		if !errors.Is(err, nctypes.ErrLockHeld) {
 			t.Fatalf("Set error = %v, want ErrLockHeld", err)
 		}
+		if !errors.Is(err, types.ErrDeviceLocked) {
+			t.Errorf("Set error = %v, want it to match types.ErrDeviceLocked", err)
+		}
+		if dev.lockAttempts < 2 {
+			t.Errorf("lock attempts = %d, want retries within the budget", dev.lockAttempts)
+		}
 		if dev.candidate != "<operator-uncommitted/>" {
 			t.Errorf("candidate = %q, want operator changes preserved", dev.candidate)
 		}
 		if !tr.Status().IsConnected() {
 			t.Error("session must stay connected after lock-denied")
+		}
+	})
+
+	t.Run("lock released by another session during the retry budget lets Set succeed", func(t *testing.T) {
+		dev := newFakeCandidateDriver()
+		dev.lockedBy = lockOtherSession
+		dev.releaseOtherLockAfter = 2
+
+		tr := &ncTarget{
+			name:      "dev1",
+			driver:    dev,
+			sbiConfig: testSBIConfig(),
+			newDriver: failingDriverFactory,
+			lockRetry: testLockRetry(),
+		}
+
+		if _, err := tr.Set(context.Background(), newFakeTargetSource()); err != nil {
+			t.Fatalf("Set after transient lock-denied: %v", err)
+		}
+		if dev.lockAttempts != 3 {
+			t.Errorf("lock attempts = %d, want 3", dev.lockAttempts)
+		}
+		if dev.lockedBy != lockNone {
+			t.Errorf("lockedBy = %d, want 0", dev.lockedBy)
+		}
+		if !strings.Contains(dev.running, "eth0") {
+			t.Errorf("running = %q, want committed interface eth0", dev.running)
+		}
+	})
+
+	t.Run("cancelled context stops waiting for a held lock", func(t *testing.T) {
+		dev := newFakeCandidateDriver()
+		dev.lockedBy = lockOtherSession
+
+		tr := &ncTarget{
+			name:      "dev1",
+			driver:    dev,
+			sbiConfig: testSBIConfig(),
+			newDriver: failingDriverFactory,
+			lockRetry: lockRetryPolicy{budget: time.Minute, initialBackoff: time.Minute, maxBackoff: time.Minute},
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := tr.Set(ctx, newFakeTargetSource())
+		if !errors.Is(err, nctypes.ErrLockHeld) {
+			t.Fatalf("Set error = %v, want ErrLockHeld", err)
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("Set returned after %s, want it to stop on context cancellation", elapsed)
+		}
+	})
+
+	t.Run("lock held by own session retires the session without retrying", func(t *testing.T) {
+		dev := newFakeCandidateDriver()
+		dev.lockErr = fmt.Errorf("%w: lock-denied session-id 1", nctypes.ErrLockHeldBySelf)
+
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		tr := &ncTarget{
+			name:      "dev1",
+			driver:    dev,
+			sbiConfig: testSBIConfig(),
+			lifeCtx:   ctx,
+			lifeStop:  stop,
+			newDriver: failingDriverFactory,
+			lockRetry: testLockRetry(),
+		}
+
+		_, err := tr.Set(ctx, newFakeTargetSource())
+		if !errors.Is(err, types.ErrNotConnected) {
+			t.Fatalf("Set error = %v, want ErrNotConnected", err)
+		}
+		if dev.lockAttempts != 1 {
+			t.Errorf("lock attempts = %d, want 1", dev.lockAttempts)
+		}
+		<-dev.closedCh
+		if tr.Status().IsConnected() {
+			t.Error("expected Status() to be disconnected after own-session lock")
 		}
 	})
 

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,9 @@ type ncTarget struct {
 
 	// capsReconnectCooldown overrides defaultCapabilitiesReconnectCooldown when positive.
 	capsReconnectCooldown time.Duration
+
+	// lockRetry overrides defaultLockRetry field by field when positive.
+	lockRetry lockRetryPolicy
 
 	// lifeCtx outlives individual requests and is cancelled by Close; it
 	// bounds the background reconnect loop. A nil lifeCtx means no bound.
@@ -278,10 +282,16 @@ func (t *ncTarget) handleTransportError(ctx context.Context, failed Driver, err 
 }
 
 // handleSessionError retires drv and wraps err in ErrNotConnected when err
-// indicates a dead or stale session (transport drop or capabilities-changed).
+// indicates a dead or stale session (transport drop, capabilities-changed, or
+// a lock the session itself still holds).
 // It reports false without side effects for semantic RPC errors.
 func (t *ncTarget) handleSessionError(ctx context.Context, drv Driver, err error) (error, bool) {
 	if isTransportError(err) {
+		return t.handleTransportError(ctx, drv, err), true
+	}
+	if errors.Is(err, nctypes.ErrLockHeldBySelf) {
+		// closing the session releases its lock and discards its uncommitted changes
+		logf.FromContext(ctx).Error(err, "session already holds the datastore lock, retiring session")
 		return t.handleTransportError(ctx, drv, err), true
 	}
 	if errors.Is(err, nctypes.ErrCapabilitiesChanged) {
@@ -566,11 +576,71 @@ func (t *ncTarget) setCandidate(ctx context.Context, drv Driver, xdoc string) (*
 	}, nil
 }
 
-// lockCandidate acquires the candidate datastore lock, discarding uncommitted
-// candidate changes and retrying once when lock failure reports no active lock holder.
+// lockRetryPolicy bounds how long a candidate Lock waits for another session
+// to release the lock.
+type lockRetryPolicy struct {
+	budget         time.Duration
+	initialBackoff time.Duration
+	maxBackoff     time.Duration
+}
+
+// defaultLockRetry covers short-lived locks such as a gNMI Set or CLI commit on
+// the device. The caller's transaction keeps the datastore locked meanwhile, so
+// the budget stays small.
+var defaultLockRetry = lockRetryPolicy{
+	budget:         5 * time.Second,
+	initialBackoff: 100 * time.Millisecond,
+	maxBackoff:     time.Second,
+}
+
+func (t *ncTarget) effectiveLockRetry() lockRetryPolicy {
+	p := defaultLockRetry
+	if t.lockRetry.budget > 0 {
+		p.budget = t.lockRetry.budget
+	}
+	if t.lockRetry.initialBackoff > 0 {
+		p.initialBackoff = t.lockRetry.initialBackoff
+	}
+	if t.lockRetry.maxBackoff > 0 {
+		p.maxBackoff = t.lockRetry.maxBackoff
+	}
+	return p
+}
+
+// lockWhenReleased locks target, retrying with jittered backoff while another
+// entity holds the lock. It gives up with the last ErrLockHeld once the retry
+// budget is spent or ctx is done, and returns any other error immediately.
+func (t *ncTarget) lockWhenReleased(ctx context.Context, drv Driver, target string) error {
+	p := t.effectiveLockRetry()
+	deadline := time.Now().Add(p.budget)
+	backoff := p.initialBackoff
+	for {
+		_, err := drv.Lock(target)
+		if err == nil || !errors.Is(err, nctypes.ErrLockHeld) {
+			return err
+		}
+		wait := backoff/2 + rand.N(backoff/2+1)
+		if time.Now().Add(wait).After(deadline) {
+			return err
+		}
+		logf.FromContext(ctx).V(logf.VDebug).Info("datastore lock held by another entity, retrying", "datastore", target, "backoff", wait, "error", err.Error())
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+		backoff = min(2*backoff, p.maxBackoff)
+	}
+}
+
+// lockCandidate acquires the candidate datastore lock, waiting a bounded time
+// while another entity holds it, and discarding uncommitted candidate changes
+// and retrying once when lock failure reports no active lock holder.
 func (t *ncTarget) lockCandidate(ctx context.Context, drv Driver) error {
 	log := logf.FromContext(ctx)
-	_, err := drv.Lock(config.NCCommitDatastoreCandidate)
+	err := t.lockWhenReleased(ctx, drv, config.NCCommitDatastoreCandidate)
 	if err == nil {
 		return nil
 	}
