@@ -565,8 +565,8 @@ func (t *ncTarget) setCandidate(ctx context.Context, drv Driver, xdoc string) (*
 	}
 	commitWarnings, err := filterRPCErrors(commitResp.Doc, "warning")
 	if err != nil {
-		unlockCandidate()
-		return nil, fmt.Errorf("filtering netconf rpc-errors with severity warnings: %w", err)
+		// the commit already took effect, so a warning-parsing failure must not fail the Set
+		log.Error(err, "failed filtering commit reply for warnings, reporting commit as successful")
 	}
 	rpcWarnings = append(rpcWarnings, commitWarnings...)
 	unlockCandidate()
