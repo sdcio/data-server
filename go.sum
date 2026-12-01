@@ -181,8 +181,8 @@ github.com/prometheus/procfs v0.22.0/go.mod h1:CvmFr/GVhIjIvWJZW3tgkODBQMRIf0EyW
 github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0tI/otEQ=
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
-github.com/scrapli/scrapligo v1.4.4 h1:F3BiLL1tmFvEsKraq8iOqFuRRIjPlKC2SXxnCaZlzXY=
-github.com/scrapli/scrapligo v1.4.4/go.mod h1:pOWxVyPsQRrWTrkoSSDg05tjOqtWfLffAZtAsCc0w3M=
+github.com/scrapli/scrapligo v1.4.5 h1:gU6RdvgocqKl53UQUNDhd7xF0dU3AL8xg+Vxh0Fm/ag=
+github.com/scrapli/scrapligo v1.4.5/go.mod h1:pOWxVyPsQRrWTrkoSSDg05tjOqtWfLffAZtAsCc0w3M=
 github.com/sdcio/cache v0.0.39 h1:8Vk5pJueBrp4fK58aC+c9pkOtUcI2GNDp/9iuJA2Ko8=
 github.com/sdcio/cache v0.0.39/go.mod h1:sOhPItnWwrdr3b8QwPTrXxEk3PtcnHkhL1KQ+ey3wzs=
 github.com/sdcio/goyang v1.6.2-2 h1:qfeUKBmoKpiKAruuEc3+V8wgHKP/n1jRDEnTy23knV8=

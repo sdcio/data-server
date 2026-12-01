@@ -20,7 +20,7 @@ require (
 	github.com/openconfig/goyang v1.6.3
 	github.com/openconfig/ygot v0.36.0
 	github.com/prometheus/client_golang v1.25.0
-	github.com/scrapli/scrapligo v1.4.4
+	github.com/scrapli/scrapligo v1.4.5
 	github.com/sdcio/cache v0.0.39
 	github.com/sdcio/logger v0.0.3
 	github.com/sdcio/schema-server v0.0.35
