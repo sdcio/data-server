@@ -48,6 +48,9 @@ type gnmiTarget struct {
 	runningStore    targetTypes.RunningStore
 	schemaClient    utils.SchemaClientBound
 	taskpoolFactory pool.VirtualPoolFactory
+	// lockRetry bounds the wait for a device datastore locked by another
+	// entity; the zero value uses targetTypes.DefaultLockRetry.
+	lockRetry targetTypes.LockRetryPolicy
 }
 
 func NewTarget(ctx context.Context, name string, cfg *config.SBI, runningStore targetTypes.RunningStore, schemaClient utils.SchemaClientBound, taskpoolFactory pool.VirtualPoolFactory, opts ...grpc.DialOption) (*gnmiTarget, error) {
@@ -233,7 +236,12 @@ func (t *gnmiTarget) Set(ctx context.Context, source targetTypes.TargetSource) (
 
 	log.V(logf.VDebug).Info("gnmi request", "raw-request", utils.ProtoJSON(setReq))
 
-	rsp, err := t.target.Set(ctx, setReq)
+	var rsp *gnmi.SetResponse
+	err = t.lockRetry.Do(ctx, func() error {
+		var setErr error
+		rsp, setErr = t.target.Set(ctx, setReq)
+		return classifySetError(setErr)
+	})
 	if err != nil {
 		return nil, err
 	}

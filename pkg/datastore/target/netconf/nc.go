@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -49,8 +48,9 @@ type ncTarget struct {
 	// capsReconnectCooldown overrides defaultCapabilitiesReconnectCooldown when positive.
 	capsReconnectCooldown time.Duration
 
-	// lockRetry overrides defaultLockRetry field by field when positive.
-	lockRetry lockRetryPolicy
+	// lockRetry bounds the wait for a candidate lock held by another entity;
+	// the zero value uses types.DefaultLockRetry.
+	lockRetry types.LockRetryPolicy
 
 	// lifeCtx outlives individual requests and is cancelled by Close; it
 	// bounds the background reconnect loop. A nil lifeCtx means no bound.
@@ -576,71 +576,15 @@ func (t *ncTarget) setCandidate(ctx context.Context, drv Driver, xdoc string) (*
 	}, nil
 }
 
-// lockRetryPolicy bounds how long a candidate Lock waits for another session
-// to release the lock.
-type lockRetryPolicy struct {
-	budget         time.Duration
-	initialBackoff time.Duration
-	maxBackoff     time.Duration
-}
-
-// defaultLockRetry covers short-lived locks such as a gNMI Set or CLI commit on
-// the device. The caller's transaction keeps the datastore locked meanwhile, so
-// the budget stays small.
-var defaultLockRetry = lockRetryPolicy{
-	budget:         5 * time.Second,
-	initialBackoff: 100 * time.Millisecond,
-	maxBackoff:     time.Second,
-}
-
-func (t *ncTarget) effectiveLockRetry() lockRetryPolicy {
-	p := defaultLockRetry
-	if t.lockRetry.budget > 0 {
-		p.budget = t.lockRetry.budget
-	}
-	if t.lockRetry.initialBackoff > 0 {
-		p.initialBackoff = t.lockRetry.initialBackoff
-	}
-	if t.lockRetry.maxBackoff > 0 {
-		p.maxBackoff = t.lockRetry.maxBackoff
-	}
-	return p
-}
-
-// lockWhenReleased locks target, retrying with jittered backoff while another
-// entity holds the lock. It gives up with the last ErrLockHeld once the retry
-// budget is spent or ctx is done, and returns any other error immediately.
-func (t *ncTarget) lockWhenReleased(ctx context.Context, drv Driver, target string) error {
-	p := t.effectiveLockRetry()
-	deadline := time.Now().Add(p.budget)
-	backoff := p.initialBackoff
-	for {
-		_, err := drv.Lock(target)
-		if err == nil || !errors.Is(err, nctypes.ErrLockHeld) {
-			return err
-		}
-		wait := backoff/2 + rand.N(backoff/2+1)
-		if time.Now().Add(wait).After(deadline) {
-			return err
-		}
-		logf.FromContext(ctx).V(logf.VDebug).Info("datastore lock held by another entity, retrying", "datastore", target, "backoff", wait, "error", err.Error())
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return err
-		case <-timer.C:
-		}
-		backoff = min(2*backoff, p.maxBackoff)
-	}
-}
-
 // lockCandidate acquires the candidate datastore lock, waiting a bounded time
 // while another entity holds it, and discarding uncommitted candidate changes
 // and retrying once when lock failure reports no active lock holder.
 func (t *ncTarget) lockCandidate(ctx context.Context, drv Driver) error {
 	log := logf.FromContext(ctx)
-	err := t.lockWhenReleased(ctx, drv, config.NCCommitDatastoreCandidate)
+	err := t.lockRetry.Do(ctx, func() error {
+		_, err := drv.Lock(config.NCCommitDatastoreCandidate)
+		return err
+	})
 	if err == nil {
 		return nil
 	}

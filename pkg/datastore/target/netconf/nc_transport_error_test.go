@@ -84,11 +84,11 @@ func testSBIConfig() *config.SBI {
 }
 
 // testLockRetry keeps lock-denied retries fast enough for unit tests.
-func testLockRetry() lockRetryPolicy {
-	return lockRetryPolicy{
-		budget:         200 * time.Millisecond,
-		initialBackoff: time.Millisecond,
-		maxBackoff:     5 * time.Millisecond,
+func testLockRetry() types.LockRetryPolicy {
+	return types.LockRetryPolicy{
+		Budget:         200 * time.Millisecond,
+		InitialBackoff: time.Millisecond,
+		MaxBackoff:     5 * time.Millisecond,
 	}
 }
 
@@ -982,7 +982,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 			driver:    dev,
 			sbiConfig: testSBIConfig(),
 			newDriver: failingDriverFactory,
-			lockRetry: lockRetryPolicy{budget: time.Minute, initialBackoff: time.Minute, maxBackoff: time.Minute},
+			lockRetry: types.LockRetryPolicy{Budget: time.Minute, InitialBackoff: time.Minute, MaxBackoff: time.Minute},
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
