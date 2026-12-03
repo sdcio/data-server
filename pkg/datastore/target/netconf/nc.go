@@ -491,10 +491,12 @@ func (t *ncTarget) setToDevice(ctx context.Context, commitDatastore string, sour
 		return nil, err
 	}
 
-	if commitDatastore == config.NCCommitDatastoreCandidate {
+	switch commitDatastore {
+	case config.NCCommitDatastoreCandidate:
 		return t.setCandidate(ctx, drv, xdoc)
+	default:
+		return t.setRunning(ctx, drv, xdoc)
 	}
-	return t.setRunning(ctx, drv, xdoc)
 }
 
 func (t *ncTarget) setRunning(ctx context.Context, drv Driver, xdoc string) (*sdcpb.SetDataResponse, error) {
@@ -516,27 +518,32 @@ func (t *ncTarget) setRunning(ctx context.Context, drv Driver, xdoc string) (*sd
 	}, nil
 }
 
-func (t *ncTarget) setCandidate(ctx context.Context, drv Driver, xdoc string) (*sdcpb.SetDataResponse, error) {
+// setCandidate edits and commits the candidate datastore under its lock. On
+// return the candidate is unlocked, after discarding uncommitted changes when
+// the Set failed; a lost or retired session needs neither, as the device
+// releases both when the session closes.
+func (t *ncTarget) setCandidate(ctx context.Context, drv Driver, xdoc string) (_ *sdcpb.SetDataResponse, err error) {
 	log := logf.FromContext(ctx)
 	if err := t.lockCandidate(ctx, drv); err != nil {
 		return nil, err
 	}
 
-	unlockCandidate := func() {
-		if _, err := drv.Unlock(config.NCCommitDatastoreCandidate); err != nil {
-			log.Error(err, "failed unlocking candidate datastore, retiring session")
-			t.retirePoisoned(ctx, drv, err)
-		}
-	}
-
-	cleanupFailedCandidate := func() {
-		if err := drv.Discard(); err != nil {
-			log.Error(err, "failed while discarding pending changes, retiring session")
-			t.retirePoisoned(ctx, drv, err)
+	defer func() {
+		if errors.Is(err, types.ErrNotConnected) {
 			return
 		}
-		unlockCandidate()
-	}
+		if err != nil {
+			if discardErr := drv.Discard(); discardErr != nil {
+				log.Error(discardErr, "failed while discarding pending changes, retiring session")
+				t.retirePoisoned(ctx, drv, discardErr)
+				return
+			}
+		}
+		if _, unlockErr := drv.Unlock(config.NCCommitDatastoreCandidate); unlockErr != nil {
+			log.Error(unlockErr, "failed unlocking candidate datastore, retiring session")
+			t.retirePoisoned(ctx, drv, unlockErr)
+		}
+	}()
 
 	resp, err := drv.EditConfig(config.NCCommitDatastoreCandidate, xdoc)
 	if err != nil {
@@ -544,12 +551,10 @@ func (t *ncTarget) setCandidate(ctx context.Context, drv Driver, xdoc string) (*
 		if sessErr, ok := t.handleSessionError(ctx, drv, err); ok {
 			return nil, sessErr
 		}
-		cleanupFailedCandidate()
 		return nil, err
 	}
 	rpcWarnings, err := filterRPCErrors(resp.Doc, "warning")
 	if err != nil {
-		cleanupFailedCandidate()
 		return nil, fmt.Errorf("filtering netconf rpc-errors with severity warnings: %w", err)
 	}
 
@@ -560,7 +565,6 @@ func (t *ncTarget) setCandidate(ctx context.Context, drv Driver, xdoc string) (*
 		if sessErr, ok := t.handleSessionError(ctx, drv, err); ok {
 			return nil, sessErr
 		}
-		cleanupFailedCandidate()
 		return nil, err
 	}
 	commitWarnings, err := filterRPCErrors(commitResp.Doc, "warning")
@@ -569,7 +573,6 @@ func (t *ncTarget) setCandidate(ctx context.Context, drv Driver, xdoc string) (*
 		log.Error(err, "failed filtering commit reply for warnings, reporting commit as successful")
 	}
 	rpcWarnings = append(rpcWarnings, commitWarnings...)
-	unlockCandidate()
 	return &sdcpb.SetDataResponse{
 		Warnings:  rpcWarnings,
 		Timestamp: time.Now().UnixNano(),

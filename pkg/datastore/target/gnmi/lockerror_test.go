@@ -36,7 +36,7 @@ func TestClassifySetError(t *testing.T) {
 		"non-status error":                   {err: errors.New("boom")},
 		"SR OS exclusive lock":               {err: srosLocked, wantLocked: true},
 		"wrapped SR OS exclusive lock":       {err: fmt.Errorf("target set: %w", srosLocked), wantLocked: true},
-		"aborted":                            {err: status.Error(codes.Aborted, "commit in progress"), wantLocked: true},
+		"aborted is any failed Set":          {err: status.Error(codes.Aborted, "invalid value for leaf mtu")},
 		"other failed precondition":          {err: status.Error(codes.FailedPrecondition, "MINOR: MGMT_CORE #224: configure service vprn \"x\" - customer missing")},
 		"unavailable is a transport problem": {err: status.Error(codes.Unavailable, "connection refused")},
 		"invalid argument is a spec problem": {err: status.Error(codes.InvalidArgument, "bad path")},

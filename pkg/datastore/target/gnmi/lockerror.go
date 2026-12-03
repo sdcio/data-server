@@ -28,9 +28,10 @@ import (
 const srosExclusiveLockMsg = "exclusive datastore access unavailable"
 
 // classifySetError wraps err in targetTypes.ErrDeviceLocked when the device
-// rejected the Set because another entity holds its datastore lock: any
-// Aborted status, or the SR OS exclusive-lock FailedPrecondition. Such a Set
-// applied nothing and is safe to repeat. Other errors are returned unchanged.
+// rejected the Set because another entity holds its datastore lock, currently
+// the SR OS exclusive-lock FailedPrecondition. Such a Set applied nothing and
+// is safe to repeat. Other errors, including Aborted, are returned unchanged:
+// gNMI uses Aborted for any failed Set, validation errors included.
 func classifySetError(err error) error {
 	if err == nil {
 		return nil
@@ -39,9 +40,7 @@ func classifySetError(err error) error {
 	if !ok {
 		return err
 	}
-	switch {
-	case st.Code() == codes.Aborted,
-		st.Code() == codes.FailedPrecondition && strings.Contains(strings.ToLower(st.Message()), srosExclusiveLockMsg):
+	if st.Code() == codes.FailedPrecondition && strings.Contains(strings.ToLower(st.Message()), srosExclusiveLockMsg) {
 		return fmt.Errorf("%w: %w", targetTypes.ErrDeviceLocked, err)
 	}
 	return err
