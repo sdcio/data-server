@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -338,5 +339,96 @@ func Test_CapabilitiesChanged_OverSSH(t *testing.T) {
 	}
 	if errors.Is(err, nctypes.ErrCapabilitiesChanged) {
 		t.Errorf("plain resource-denied must not match ErrCapabilitiesChanged, got %v", err)
+	}
+}
+
+func Test_Lock_ClassifiesLockHeldBySessionID_OverSSH(t *testing.T) {
+	s := newFakeNetconfServer(t)
+	d := newTestTarget(t, s, 5*time.Second)
+	defer closeWithin(t, d, time.Second)
+
+	s.setReplyBody(`<rpc-error>` +
+		`<error-type>protocol</error-type>` +
+		`<error-tag>lock-denied</error-tag>` +
+		`<error-severity>error</error-severity>` +
+		`<error-info><session-id>42</session-id></error-info>` +
+		`</rpc-error>`)
+	if _, err := d.Lock("candidate"); !errors.Is(err, nctypes.ErrLockHeld) {
+		t.Errorf("Lock held by session 42: error = %v, want ErrLockHeld", err)
+	}
+
+	s.setReplyBody(`<nc:rpc-error xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0">` +
+		`<nc:error-type>protocol</nc:error-type>` +
+		`<nc:error-tag>lock-denied</nc:error-tag>` +
+		`<nc:error-severity>error</nc:error-severity>` +
+		`<nc:error-info><nc:session-id> 0 </nc:session-id></nc:error-info>` +
+		`</nc:rpc-error>`)
+	if _, err := d.Lock("candidate"); !errors.Is(err, nctypes.ErrLockHeld) {
+		t.Errorf("Lock held by non-NETCONF entity (session 0): error = %v, want ErrLockHeld", err)
+	}
+
+	s.setReplyBody(`<rpc-error>` +
+		`<error-type>protocol</error-type>` +
+		`<error-tag>in-use</error-tag>` +
+		`<error-severity>error</error-severity>` +
+		`<error-message>Candidate configuration has uncommitted changes</error-message>` +
+		`</rpc-error>`)
+	_, err := d.Lock("candidate")
+	if err == nil {
+		t.Fatal("expected Lock error when candidate has uncommitted changes")
+	}
+	if errors.Is(err, nctypes.ErrLockHeld) {
+		t.Errorf("dirty candidate without session-id must not match ErrLockHeld, got %v", err)
+	}
+}
+
+func Test_Lock_ClassifiesLockHeldByOwnSession_OverSSH(t *testing.T) {
+	s := newFakeNetconfServer(t)
+	d := newTestTarget(t, s, 5*time.Second)
+	defer closeWithin(t, d, time.Second)
+
+	// the fake server announces session-id 1 in its hello
+	s.setReplyBody(`<rpc-error>` +
+		`<error-type>protocol</error-type>` +
+		`<error-tag>lock-denied</error-tag>` +
+		`<error-severity>error</error-severity>` +
+		`<error-info><session-id>1</session-id></error-info>` +
+		`</rpc-error>`)
+	_, err := d.Lock("candidate")
+	if !errors.Is(err, nctypes.ErrLockHeldBySelf) {
+		t.Fatalf("Lock held by own session: error = %v, want ErrLockHeldBySelf", err)
+	}
+	if errors.Is(err, nctypes.ErrLockHeld) {
+		t.Errorf("own-session lock must not match ErrLockHeld, got %v", err)
+	}
+}
+
+func Test_ConcurrentRPCs_UseDistinctMessageIDs(t *testing.T) {
+	s := newFakeNetconfServer(t)
+	d := newTestTarget(t, s, 5*time.Second)
+	defer closeWithin(t, d, time.Second)
+
+	const workers, perWorker = 8, 25
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*perWorker)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range perWorker {
+				if _, err := d.GetConfig("running", ""); err != nil {
+					errs <- err
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Errorf("concurrent GetConfig: %v", err)
+	}
+	if dups := s.duplicateIDs(); len(dups) > 0 {
+		t.Errorf("message-ids reused across concurrent RPCs: %v", dups)
 	}
 }

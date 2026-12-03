@@ -43,6 +43,9 @@ type fakeNetconfServer struct {
 	conns     []net.Conn
 	blackhole bool
 	replyBody string
+	// seenIDs counts received RPCs per message-id; a count above one means the
+	// client reused an id and the replies cannot be told apart.
+	seenIDs map[string]int
 }
 
 func newFakeNetconfServer(t *testing.T) *fakeNetconfServer {
@@ -62,7 +65,7 @@ func newFakeNetconfServer(t *testing.T) *fakeNetconfServer {
 	if err != nil {
 		t.Fatalf("listening: %v", err)
 	}
-	s := &fakeNetconfServer{t: t, listener: l, cfg: cfg}
+	s := &fakeNetconfServer{t: t, listener: l, cfg: cfg, seenIDs: map[string]int{}}
 	go s.acceptLoop()
 	t.Cleanup(s.kill)
 	return s
@@ -109,6 +112,25 @@ func (s *fakeNetconfServer) currentReplyBody() string {
 		return "<data/>"
 	}
 	return s.replyBody
+}
+
+func (s *fakeNetconfServer) recordID(id string) {
+	s.mu.Lock()
+	s.seenIDs[id]++
+	s.mu.Unlock()
+}
+
+// duplicateIDs returns every message-id received more than once.
+func (s *fakeNetconfServer) duplicateIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var dups []string
+	for id, n := range s.seenIDs {
+		if n > 1 {
+			dups = append(dups, id)
+		}
+	}
+	return dups
 }
 
 func (s *fakeNetconfServer) acceptLoop() {
@@ -174,7 +196,11 @@ func (s *fakeNetconfServer) serveNetconf(ch ssh.Channel) {
 			buf = buf[i+len(ncDelimiter):]
 
 			m := messageIDRe.FindSubmatch(msg)
-			if m == nil || s.isBlackhole() {
+			if m == nil {
+				continue
+			}
+			s.recordID(string(m[1]))
+			if s.isBlackhole() {
 				continue
 			}
 			reply := fmt.Sprintf(`<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="%s">%s</rpc-reply>%s`, m[1], s.currentReplyBody(), ncDelimiter)
