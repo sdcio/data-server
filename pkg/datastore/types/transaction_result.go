@@ -96,44 +96,18 @@ func (r *TransactionResult) EnsureIntent(name string) *TransactionIntentResult {
 	return ir
 }
 
-// Succeed marks the transaction and every intent SUCCESS.
-func (r *TransactionResult) Succeed() {
-	r.Status = TransactionStatusSuccess
-	for _, ir := range r.Intents {
-		ir.Status = TransactionIntentStatusSuccess
-	}
-}
-
-// FailValidation marks every intent that carries errors FAILED and every other
-// intent ABORTED; the transaction is FAILED. The abort reason names the failed
-// intents and the owners in outside: owners that are not intents of the
-// request (stored intents, running, the unattributed placeholder) and have
-// validation errors.
-func (r *TransactionResult) FailValidation(outside []string) {
+// FailIntents marks every intent in failed FAILED with its reasons and every
+// other intent ABORTED with abortReason; the transaction is FAILED.
+func (r *TransactionResult) FailIntents(failed map[string][]string, abortReason string) {
 	r.Status = TransactionStatusFailed
-	var failed []string
 	for name, ir := range r.Intents {
-		if len(ir.Errors) > 0 {
-			failed = append(failed, name)
-		}
-	}
-	slices.Sort(failed)
-	outside = slices.Sorted(slices.Values(outside))
-	var causes []string
-	if len(failed) > 0 {
-		causes = append(causes, fmt.Sprintf("on intent(s) %s", quoteJoin(failed)))
-	}
-	if len(outside) > 0 {
-		causes = append(causes, fmt.Sprintf("on %s outside the transaction", quoteJoin(outside)))
-	}
-	reason := fmt.Sprintf("aborted: validation failed %s", strings.Join(causes, " and "))
-	for _, ir := range r.Intents {
-		if len(ir.Errors) > 0 {
+		if reasons, ok := failed[name]; ok {
 			ir.Status = TransactionIntentStatusFailed
+			ir.Errors = reasons
 			continue
 		}
 		ir.Status = TransactionIntentStatusAborted
-		ir.Errors = []string{reason}
+		ir.Errors = []string{abortReason}
 	}
 }
 
@@ -141,37 +115,11 @@ func (r *TransactionResult) FailValidation(outside []string) {
 // every other intent ABORTED naming the rejected intents; the transaction is
 // FAILED. It is for intents that cannot be handed to the Datastore.
 func (r *TransactionResult) FailConversion(rejected map[string]string) {
-	r.Status = TransactionStatusFailed
-	reason := fmt.Sprintf("aborted: invalid intent(s) %s", quoteJoin(slices.Sorted(maps.Keys(rejected))))
-	for name, ir := range r.Intents {
-		if msg, ok := rejected[name]; ok {
-			ir.Status = TransactionIntentStatusFailed
-			ir.Errors = []string{msg}
-			continue
-		}
-		ir.Status = TransactionIntentStatusAborted
-		ir.Errors = []string{reason}
+	failed := make(map[string][]string, len(rejected))
+	for name, msg := range rejected {
+		failed[name] = []string{msg}
 	}
-}
-
-// FailDevice marks every intent FAILED with the device error and the
-// transaction FAILED; a device error cannot be attributed to a single intent.
-func (r *TransactionResult) FailDevice(err error) {
-	r.failAll(TransactionIntentStatusFailed, err.Error())
-}
-
-// AbortAfterDeviceSet marks every intent ABORTED with err and the transaction
-// FAILED, for a failure to write the stores after the device accepted the set.
-func (r *TransactionResult) AbortAfterDeviceSet(err error) {
-	r.failAll(TransactionIntentStatusAborted, fmt.Sprintf("aborted: %v", err))
-}
-
-func (r *TransactionResult) failAll(status TransactionIntentStatus, reason string) {
-	r.Status = TransactionStatusFailed
-	for _, ir := range r.Intents {
-		ir.Status = status
-		ir.Errors = []string{reason}
-	}
+	r.FailIntents(failed, fmt.Sprintf("aborted: invalid intent(s) %s", QuoteNames(slices.Sorted(maps.Keys(rejected)))))
 }
 
 // String renders the transaction status and each intent's status and errors, sorted by intent name.
@@ -193,7 +141,8 @@ func (r *TransactionResult) String() string {
 	return sb.String()
 }
 
-func quoteJoin(names []string) string {
+// QuoteNames renders names quoted and comma-separated, in the given order.
+func QuoteNames(names []string) string {
 	quoted := make([]string, 0, len(names))
 	for _, n := range names {
 		quoted = append(quoted, fmt.Sprintf("%q", n))
