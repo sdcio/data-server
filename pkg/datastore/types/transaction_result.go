@@ -2,7 +2,6 @@ package types
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -109,17 +108,6 @@ func (r *TransactionResult) FailIntents(failed map[string][]string, abortReason 
 		ir.Status = TransactionIntentStatusAborted
 		ir.Errors = []string{abortReason}
 	}
-}
-
-// FailConversion marks every intent in rejected FAILED with its reason and
-// every other intent ABORTED naming the rejected intents; the transaction is
-// FAILED. It is for intents that cannot be handed to the Datastore.
-func (r *TransactionResult) FailConversion(rejected map[string]string) {
-	failed := make(map[string][]string, len(rejected))
-	for name, msg := range rejected {
-		failed[name] = []string{msg}
-	}
-	r.FailIntents(failed, fmt.Sprintf("aborted: invalid intent(s) %s", QuoteNames(slices.Sorted(maps.Keys(rejected)))))
 }
 
 // String renders the transaction status and each intent's status and errors, sorted by intent name.
