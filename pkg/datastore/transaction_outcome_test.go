@@ -260,15 +260,77 @@ func TestTransactionSet_ValidationFailureFailsOffendingIntentAndAbortsOthers(t *
 	}
 }
 
-// Mandatory checks report their findings under the "unknown" owner, which is not
-// an intent of the request. An owner outside the request appears in the result
-// only with errors: FAILED under its own name, every request intent aborted naming it.
-func TestTransactionSet_ValidationFailureOutsideTheRequestAbortsAllIntents(t *testing.T) {
+// missingMandatoryDoc is a doublekey list entry without its mandatory leaf.
+func missingMandatoryDoc(value1 string) string {
+	return fmt.Sprintf(`{"doublekey":[{"key1":"k1a","key2":"k2a","cont":{"value1":%q}}]}`, value1)
+}
+
+// withRunning puts doc into Running as unmanaged target configuration.
+func (f *outcomeFixture) withRunning(t *testing.T, doc string) {
+	t.Helper()
+	ctx := context.Background()
+	updates, err := treetypes.ExpandAndConvertIntent(ctx, f.scb, consts.RunningIntentName, consts.RunningValuesPrio, []*sdcpb.Update{{
+		Path:  &sdcpb.Path{},
+		Value: &sdcpb.TypedValue{Value: &sdcpb.TypedValue_JsonVal{JsonVal: []byte(doc)}},
+	}}, time.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ds.syncTree.AddUpdatesRecursive(ctx, updates, treetypes.NewUpdateInsertFlags()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ds.syncTree.FinishInsertionPhase(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertValidationOutcome checks a dry run validation failure: exactly the
+// named intents are reported, failed ones FAILED with an error containing
+// failedReason, every other one ABORTED with one reason naming all of abortNames.
+func assertValidationOutcome(t *testing.T, rsp *types.TransactionResult, failed []string, failedReason string, aborted []string, abortNames ...string) {
+	t.Helper()
+	if rsp.Status != types.TransactionStatusFailed {
+		t.Errorf("transaction status = %v, want FAILED", rsp.Status)
+	}
+	if len(rsp.Intents) != len(failed)+len(aborted) {
+		t.Errorf("got outcomes for %d intents, want only the %d request intents: %v", len(rsp.Intents), len(failed)+len(aborted), rsp)
+	}
+	for _, name := range failed {
+		o := rsp.Intents[name]
+		if o == nil || o.Status != types.TransactionIntentStatusFailed {
+			t.Errorf("%s: got %+v, want FAILED", name, o)
+			continue
+		}
+		if !strings.Contains(strings.Join(o.Errors, "\n"), failedReason) {
+			t.Errorf("%s: errors %q, want its own finding containing %q", name, o.Errors, failedReason)
+		}
+	}
+	for _, name := range aborted {
+		o := rsp.Intents[name]
+		if o == nil || o.Status != types.TransactionIntentStatusAborted {
+			t.Errorf("%s: got %+v, want ABORTED", name, o)
+			continue
+		}
+		if len(o.Errors) != 1 {
+			t.Errorf("%s: errors %q, want one abort reason", name, o.Errors)
+			continue
+		}
+		for _, cause := range abortNames {
+			if !strings.Contains(o.Errors[0], fmt.Sprintf("%q", cause)) {
+				t.Errorf("%s: reason %q, want it to name %q", name, o.Errors[0], cause)
+			}
+		}
+	}
+}
+
+// A missing mandatory leaf is attributed to the intent whose content lies below
+// the list entry, not to a placeholder.
+func TestTransactionSet_MissingMandatoryFailsTheIntentBelowTheContainer(t *testing.T) {
 	f := newOutcomeFixture(t)
 
 	intents := []*types.TransactionIntent{
-		f.intent(t, "missing-mandatory", 10, `{"doublekey":[{"key1":"k1a","key2":"k2a","cont":{"value1":"x"}}]}`),
-		f.intent(t, "clean", 20, `{"interface":[{"name":"ethernet-1/1","description":"clean"}]}`),
+		f.intent(t, "missing-mandatory", 10, missingMandatoryDoc("x")),
+		f.intent(t, "clean", 20, interfaceDoc("ethernet-1/1", "clean")),
 	}
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, nil, time.Minute, true)
@@ -276,26 +338,56 @@ func TestTransactionSet_ValidationFailureOutsideTheRequestAbortsAllIntents(t *te
 		t.Fatalf("validation failure must answer with a result, got error %v", err)
 	}
 
-	if rsp.Status != types.TransactionStatusFailed {
-		t.Errorf("transaction status = %v, want FAILED", rsp.Status)
-	}
-	if len(rsp.Intents) != 3 {
-		t.Errorf("got outcomes for %d owners, want the 2 request intents and unknown: %v", len(rsp.Intents), rsp)
-	}
-	unknown := rsp.Intents["unknown"]
-	if unknown == nil || unknown.Status != types.TransactionIntentStatusFailed || len(unknown.Errors) == 0 {
-		t.Errorf("unknown: got %+v, want FAILED with the mandatory finding", unknown)
-	}
-	for _, name := range []string{"missing-mandatory", "clean"} {
-		o := rsp.Intents[name]
-		if o == nil || o.Status != types.TransactionIntentStatusAborted {
-			t.Errorf("%s: got %+v, want ABORTED", name, o)
-			continue
+	assertValidationOutcome(t, rsp, []string{"missing-mandatory"}, "mandatory child [mandato]", []string{"clean"}, "missing-mandatory")
+}
+
+// Owners outside the request are never FAILED and do not appear in the result;
+// a finding blaming only them aborts the request intents naming them.
+func TestTransactionSet_FindingsOutsideTheRequestAbortTheRequestIntents(t *testing.T) {
+	t.Run("stored intent", func(t *testing.T) {
+		f := newOutcomeFixture(t, storedIntent{name: "stored", priority: 50, doc: missingMandatoryDoc("stored")})
+
+		intents := []*types.TransactionIntent{
+			f.intent(t, "clean", 10, interfaceDoc("ethernet-1/1", "clean")),
 		}
-		if len(o.Errors) != 1 || !strings.Contains(o.Errors[0], "unknown") {
-			t.Errorf("%s: errors %q, want one reason naming the failing owner", name, o.Errors)
+
+		rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, nil, time.Minute, true)
+		if err != nil {
+			t.Fatalf("validation failure must answer with a result, got error %v", err)
 		}
-	}
+
+		assertValidationOutcome(t, rsp, nil, "", []string{"clean"}, "stored")
+	})
+	t.Run("running only is brownfield", func(t *testing.T) {
+		f := newOutcomeFixture(t)
+		f.withRunning(t, missingMandatoryDoc("unmanaged"))
+
+		intents := []*types.TransactionIntent{
+			f.intent(t, "clean", 10, interfaceDoc("ethernet-1/1", "clean")),
+		}
+
+		rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, nil, time.Minute, true)
+		if err != nil {
+			t.Fatalf("validation failure must answer with a result, got error %v", err)
+		}
+
+		assertValidationOutcome(t, rsp, nil, "", []string{"clean"}, consts.RunningIntentName)
+	})
+	t.Run("shared with a request intent", func(t *testing.T) {
+		f := newOutcomeFixture(t, storedIntent{name: "stored", priority: 50, doc: missingMandatoryDoc("stored")})
+
+		intents := []*types.TransactionIntent{
+			f.intent(t, "adds-below", 10, `{"doublekey":[{"key1":"k1a","key2":"k2a","cont":{"value2":"y"}}]}`),
+			f.intent(t, "clean", 20, interfaceDoc("ethernet-1/1", "clean")),
+		}
+
+		rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, nil, time.Minute, true)
+		if err != nil {
+			t.Fatalf("validation failure must answer with a result, got error %v", err)
+		}
+
+		assertValidationOutcome(t, rsp, []string{"adds-below"}, "mandatory child [mandato]", []string{"clean"}, "adds-below", "stored")
+	})
 }
 
 func TestTransactionSet_CommitReportsSuccessForEveryIntent(t *testing.T) {

@@ -19,7 +19,7 @@ func validateRange(_ context.Context, e api.Entry, resultChan chan<- *types.Vali
 		return
 	}
 
-	lv := e.GetLeafVariants().GetHighestPrecedence(false, true, false)
+	lv := e.GetLeafVariants().GetRemaining()
 	if lv == nil {
 		return
 	}
@@ -60,7 +60,7 @@ func validateRange(_ context.Context, e api.Entry, resultChan chan<- *types.Vali
 
 			// check the value lays within any of the ranges
 			if !urnges.IsWithinAnyRange(tv.GetUintVal()) {
-				resultChan <- types.NewValidationResultEntry(lv.Owner(), fmt.Errorf("path %s, value %d not within any of the expected ranges %s", e.SdcpbPath().ToXPath(false), tv.GetUintVal(), urnges.String()), types.ValidationResultEntryTypeError)
+				sendToOwners(resultChan, leafOwners(e, lv), fmt.Errorf("path %s, value %d not within any of the expected ranges %s", e.SdcpbPath().ToXPath(false), tv.GetUintVal(), urnges.String()), types.ValidationResultEntryTypeError)
 			}
 
 		case "int8", "int16", "int32", "int64":
@@ -83,7 +83,7 @@ func validateRange(_ context.Context, e api.Entry, resultChan chan<- *types.Vali
 			stats.Add(types.StatTypeRange, uint32(len(typeSchema.GetRange())))
 			// check the value lays within any of the ranges
 			if !srnges.IsWithinAnyRange(tv.GetIntVal()) {
-				resultChan <- types.NewValidationResultEntry(lv.Owner(), fmt.Errorf("path %s, value %d not within any of the expected ranges %s", e.SdcpbPath().ToXPath(false), tv.GetIntVal(), srnges.String()), types.ValidationResultEntryTypeError)
+				sendToOwners(resultChan, leafOwners(e, lv), fmt.Errorf("path %s, value %d not within any of the expected ranges %s", e.SdcpbPath().ToXPath(false), tv.GetIntVal(), srnges.String()), types.ValidationResultEntryTypeError)
 			}
 		}
 	}

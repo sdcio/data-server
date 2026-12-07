@@ -8,10 +8,11 @@ import (
 	"github.com/sdcio/data-server/pkg/tree/api"
 	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/types"
+	"github.com/sdcio/logger"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 )
 
-func validateMinMaxElements(_ context.Context, e api.Entry, resultChan chan<- *types.ValidationResultEntry, stats *types.ValidationStats) {
+func validateMinMaxElements(ctx context.Context, e api.Entry, resultChan chan<- *types.ValidationResultEntry, stats *types.ValidationStats) {
 	var contSchema *sdcpb.ContainerSchema
 	if contSchema = e.GetSchema().GetContainer(); contSchema == nil {
 		// if it is not a container, return
@@ -22,12 +23,6 @@ func validateMinMaxElements(_ context.Context, e api.Entry, resultChan chan<- *t
 		return
 	}
 
-	// get all the childs, skipping the key levels
-	childs, err := ops.GetListChilds(e)
-	if err != nil {
-		resultChan <- types.NewValidationResultEntry("unknown", fmt.Errorf("error getting childs for min/max-elements check %v", err), types.ValidationResultEntryTypeError)
-	}
-
 	intMin := int(contSchema.GetMinElements())
 	intMax := int(contSchema.GetMaxElements())
 
@@ -36,33 +31,18 @@ func validateMinMaxElements(_ context.Context, e api.Entry, resultChan chan<- *t
 		return
 	}
 
-	ownersSet := map[string]struct{}{}
-	for _, child := range childs {
-		childAttributes := child.GetChilds(types.DescendMethodActiveChilds)
-		keyName := contSchema.GetKeys()[0].GetName()
-		if keyAttr, ok := childAttributes[keyName]; ok {
-			highestPrec := ops.GetHighestPrecedence(keyAttr, false, false, false)
-			if len(highestPrec) > 0 {
-				owner := highestPrec[0].Owner()
-				ownersSet[owner] = struct{}{}
-			}
-		}
-	}
-	// dedup the owners
-	owners := []string{}
-	for k := range ownersSet {
-		owners = append(owners, k)
+	// get all the childs, skipping the key levels
+	childs, err := ops.GetListChilds(e)
+	if err != nil {
+		logger.FromContext(ctx).Error(err, "min/max-elements check skipped", "path", e.SdcpbPath().ToXPath(false))
+		return
 	}
 
 	if len(childs) < intMin {
-		for _, owner := range owners {
-			resultChan <- types.NewValidationResultEntry(owner, fmt.Errorf("Min-Elements violation on %s expected %d actual %d", e.SdcpbPath().ToXPath(false), intMin, len(childs)), types.ValidationResultEntryTypeError)
-		}
+		sendToOwners(resultChan, findingOwners(e), fmt.Errorf("Min-Elements violation on %s expected %d actual %d", e.SdcpbPath().ToXPath(false), intMin, len(childs)), types.ValidationResultEntryTypeError)
 	}
 	if intMax > 0 && len(childs) > intMax {
-		for _, owner := range owners {
-			resultChan <- types.NewValidationResultEntry(owner, fmt.Errorf("Max-Elements violation on %s expected %d actual %d", e.SdcpbPath().ToXPath(false), intMax, len(childs)), types.ValidationResultEntryTypeError)
-		}
+		sendToOwners(resultChan, findingOwners(e), fmt.Errorf("Max-Elements violation on %s expected %d actual %d", e.SdcpbPath().ToXPath(false), intMax, len(childs)), types.ValidationResultEntryTypeError)
 	}
 	stats.Add(types.StatTypeMinMaxElementsList, 1)
 }
@@ -71,17 +51,17 @@ func validateMinMaxElements(_ context.Context, e api.Entry, resultChan chan<- *t
 func validateLeafListMinMaxAttributes(_ context.Context, e api.Entry, resultChan chan<- *types.ValidationResultEntry, stats *types.ValidationStats) {
 	if schema := e.GetSchema().GetLeaflist(); schema != nil {
 		if schema.GetMinElements() > 0 || schema.GetMaxElements() < math.MaxUint64 {
-			if lv := e.GetLeafVariants().GetHighestPrecedence(false, true, false); lv != nil {
+			if lv := e.GetLeafVariants().GetRemaining(); lv != nil {
 				tv := lv.Value()
 
 				if val := tv.GetLeaflistVal(); val != nil {
 					// check minelements if set
 					if schema.GetMinElements() > 0 && len(val.GetElement()) < int(schema.GetMinElements()) {
-						resultChan <- types.NewValidationResultEntry(lv.Owner(), fmt.Errorf("leaflist %s defines %d min-elements but only %d elements are present", e.SdcpbPath().ToXPath(false), schema.MinElements, len(val.GetElement())), types.ValidationResultEntryTypeError)
+						sendToOwners(resultChan, leafOwners(e, lv), fmt.Errorf("leaflist %s defines %d min-elements but only %d elements are present", e.SdcpbPath().ToXPath(false), schema.MinElements, len(val.GetElement())), types.ValidationResultEntryTypeError)
 					}
 					// check maxelements if set
 					if uint64(len(val.GetElement())) > uint64(schema.GetMaxElements()) {
-						resultChan <- types.NewValidationResultEntry(lv.Owner(), fmt.Errorf("leaflist %s defines %d max-elements but %d elements are present", e.SdcpbPath().ToXPath(false), schema.GetMaxElements(), len(val.GetElement())), types.ValidationResultEntryTypeError)
+						sendToOwners(resultChan, leafOwners(e, lv), fmt.Errorf("leaflist %s defines %d max-elements but %d elements are present", e.SdcpbPath().ToXPath(false), schema.GetMaxElements(), len(val.GetElement())), types.ValidationResultEntryTypeError)
 					}
 				}
 				stats.Add(types.StatTypeMinMaxElementsLeaflist, 1)

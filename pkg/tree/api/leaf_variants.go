@@ -376,6 +376,36 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 	return nil
 }
 
+// GetRemaining returns the variant whose value the leaf holds after the pending
+// transaction, skipping variants being removed. A leaf that does not remain
+// yields its schema default, or nil. Otherwise it is the highest-precedence
+// variant without the delete flag (a remaining intent, else running), or, when
+// only orphan deletes keep the leaf, the highest orphan-deleted variant.
+func (lv *LeafVariants) GetRemaining() *LeafEntry {
+	if !lv.RemainsToExist() {
+		return lv.GetByOwner(treeconsts.DefaultsIntentName)
+	}
+	lv.lesMutex.RLock()
+	defer lv.lesMutex.RUnlock()
+	var remaining, orphaned *LeafEntry
+	for _, l := range lv.les {
+		switch {
+		case !l.GetDeleteFlag():
+			if remaining == nil || l.Priority() < remaining.Priority() {
+				remaining = l
+			}
+		case l.GetDeleteOnlyIntendedFlag():
+			if orphaned == nil || l.Priority() < orphaned.Priority() {
+				orphaned = l
+			}
+		}
+	}
+	if remaining == nil || (remaining.Owner() == treeconsts.DefaultsIntentName && orphaned != nil) {
+		return orphaned
+	}
+	return remaining
+}
+
 // highestIsUnequalRunning checks if the highest precedence LeafEntry is unequal to the running LeafEntry
 // Expects the caller to hold the read lock on lesMutex.
 func (lv *LeafVariants) highestIsUnequalRunning(highest *LeafEntry) bool {

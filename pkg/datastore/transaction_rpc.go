@@ -293,14 +293,18 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 	for name := range transaction.GetNewIntents() {
 		result.EnsureIntent(name)
 	}
-	for intentName, intentValidationResult := range validationResult {
-		// owners outside the request are reported only when they fail validation
-		if _, inRequest := transaction.GetNewIntents()[intentName]; !inRequest && len(intentValidationResult.Errors()) == 0 {
+	// owners outside the request are not reported; their errors only abort the request intents
+	var failedOutside []string
+	for owner, ownerValidationResult := range validationResult {
+		if _, inRequest := transaction.GetNewIntents()[owner]; !inRequest {
+			if len(ownerValidationResult.Errors()) > 0 {
+				failedOutside = append(failedOutside, owner)
+			}
 			continue
 		}
-		ir := result.EnsureIntent(intentName)
-		ir.Warnings = intentValidationResult.WarningsString()
-		ir.Errors = intentValidationResult.ErrorsString()
+		ir := result.EnsureIntent(owner)
+		ir.Warnings = ownerValidationResult.WarningsString()
+		ir.Errors = ownerValidationResult.ErrorsString()
 	}
 
 	// retrieve the data that is meant to be send southbound (towards the device)
@@ -323,7 +327,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 	}
 
 	if validationResult.HasErrors() {
-		result.FailValidation()
+		result.FailValidation(failedOutside)
 		return result, ErrValidation
 	}
 

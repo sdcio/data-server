@@ -17,7 +17,7 @@ func validateLength(_ context.Context, e api.Entry, resultChan chan<- *types.Val
 			return
 		}
 
-		lv := e.GetLeafVariants().GetHighestPrecedence(false, true, false)
+		lv := e.GetLeafVariants().GetRemaining()
 		if lv == nil {
 			return
 		}
@@ -35,7 +35,7 @@ func validateLength(_ context.Context, e api.Entry, resultChan chan<- *types.Val
 			for _, lengthDef := range schema.GetType().GetLength() {
 				lenghts = append(lenghts, fmt.Sprintf("%d..%d", lengthDef.Min.Value, lengthDef.Max.Value))
 			}
-			resultChan <- types.NewValidationResultEntry(lv.Owner(), fmt.Errorf("error length of Path: %s, Value: %s not within allowed length %s", e.SdcpbPath().ToXPath(false), value, strings.Join(lenghts, ", ")), types.ValidationResultEntryTypeError)
+			sendToOwners(resultChan, leafOwners(e, lv), fmt.Errorf("error length of Path: %s, Value: %s not within allowed length %s", e.SdcpbPath().ToXPath(false), value, strings.Join(lenghts, ", ")), types.ValidationResultEntryTypeError)
 		}
 		stats.Add(types.StatTypeLength, uint32(len(schema.GetType().GetLength())))
 	}

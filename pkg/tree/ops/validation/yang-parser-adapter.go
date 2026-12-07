@@ -75,7 +75,7 @@ func (y *yangParserEntryAdapter) GetValue() (xpath.Datum, error) {
 	}
 
 	// if y.e is anything else then a container
-	lv := y.e.GetLeafVariants().GetHighestPrecedence(false, true, false)
+	lv := y.e.GetLeafVariants().GetRemaining()
 	if lv == nil {
 		return xpath.NewNodesetDatum([]xutils.XpathNode{}), nil
 	}
