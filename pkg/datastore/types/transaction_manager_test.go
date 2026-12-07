@@ -7,8 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 )
 
 const testTimerDelay = 20 * time.Millisecond
@@ -19,7 +17,7 @@ type fakeRollbacker struct {
 	ctxErr chan error
 }
 
-func (f *fakeRollbacker) TransactionRollback(ctx context.Context, _ *Transaction, _ bool) (*sdcpb.TransactionSetResponse, error) {
+func (f *fakeRollbacker) TransactionRollback(ctx context.Context, _ *Transaction, _ bool) (*TransactionResult, error) {
 	f.calls.Add(1)
 	if f.ctxErr != nil {
 		f.ctxErr <- ctx.Err()

@@ -312,7 +312,7 @@ func NewDatastoreRollbackAdapter(d *Datastore) *DatastoreRollbackAdapter {
 }
 
 // TransactionRollback is adapted to the datastore.lowlevelTransactionSet() function
-func (dra *DatastoreRollbackAdapter) TransactionRollback(ctx context.Context, transaction *types.Transaction, dryRun bool) (*sdcpb.TransactionSetResponse, error) {
+func (dra *DatastoreRollbackAdapter) TransactionRollback(ctx context.Context, transaction *types.Transaction, dryRun bool) (*types.TransactionResult, error) {
 	return dra.d.lowlevelTransactionSet(ctx, transaction, dryRun)
 }
 

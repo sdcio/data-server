@@ -94,8 +94,54 @@ func (s *Server) TransactionSet(ctx context.Context, req *sdcpb.TransactionSetRe
 	}
 
 	// with the transformed intents call the TransactionSet() on the datastore.
-	rsp, err := ds.TransactionSet(ctx, req.GetTransactionId(), transactionIntents, replaceIntent, timeout, req.GetDryRun())
-	return rsp, translateInternalToGrpcError(err)
+	result, err := ds.TransactionSet(ctx, req.GetTransactionId(), transactionIntents, replaceIntent, timeout, req.GetDryRun())
+	if err != nil {
+		return nil, translateInternalToGrpcError(err)
+	}
+	return transactionResultToProto(result), nil
+}
+
+// transactionResultToProto translates the datastore transaction result into the wire response.
+func transactionResultToProto(r *types.TransactionResult) *sdcpb.TransactionSetResponse {
+	rsp := &sdcpb.TransactionSetResponse{
+		Intents:  make(map[string]*sdcpb.TransactionSetResponseIntent, len(r.Intents)),
+		Update:   r.Update,
+		Delete:   r.Delete,
+		Warnings: r.Warnings,
+		Status:   transactionStatusToProto(r.Status),
+	}
+	for name, ir := range r.Intents {
+		rsp.Intents[name] = &sdcpb.TransactionSetResponseIntent{
+			Warnings: ir.Warnings,
+			Errors:   ir.Errors,
+			Status:   transactionIntentStatusToProto(ir.Status),
+		}
+	}
+	return rsp
+}
+
+func transactionStatusToProto(s types.TransactionStatus) sdcpb.TransactionStatus {
+	switch s {
+	case types.TransactionStatusSuccess:
+		return sdcpb.TransactionStatus_TRANSACTION_STATUS_SUCCESS
+	case types.TransactionStatusFailed:
+		return sdcpb.TransactionStatus_TRANSACTION_STATUS_FAILED
+	default:
+		return sdcpb.TransactionStatus_TRANSACTION_STATUS_UNSPECIFIED
+	}
+}
+
+func transactionIntentStatusToProto(s types.TransactionIntentStatus) sdcpb.TransactionIntentStatus {
+	switch s {
+	case types.TransactionIntentStatusSuccess:
+		return sdcpb.TransactionIntentStatus_TRANSACTION_INTENT_STATUS_SUCCESS
+	case types.TransactionIntentStatusFailed:
+		return sdcpb.TransactionIntentStatus_TRANSACTION_INTENT_STATUS_FAILED
+	case types.TransactionIntentStatusAborted:
+		return sdcpb.TransactionIntentStatus_TRANSACTION_INTENT_STATUS_ABORTED
+	default:
+		return sdcpb.TransactionIntentStatus_TRANSACTION_INTENT_STATUS_UNSPECIFIED
+	}
 }
 
 func (s *Server) TransactionConfirm(ctx context.Context, req *sdcpb.TransactionConfirmRequest) (*sdcpb.TransactionConfirmResponse, error) {
