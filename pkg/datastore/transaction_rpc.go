@@ -209,7 +209,8 @@ func (d *Datastore) LoadAllButRunningIntents(ctx context.Context, root *tree.Roo
 // to write the stores after the device set return the FAILED result together
 // with the causing error (ErrValidation for validation). An error without a
 // result means the transaction produced no outcome, e.g. the target is not
-// connected.
+// connected. When the computed updates and deletes are both empty, the device
+// set is skipped and the stores are written without a southbound connection.
 func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *types.Transaction, result *types.TransactionResult, dryRun bool) (*types.TransactionResult, error) {
 	log := logger.FromContext(ctx)
 	// create a new TreeRoot
@@ -343,18 +344,20 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		return result, nil
 	}
 
-	// apply the resulting config to the device
-	dataResp, err := d.applyIntent(ctx, adapter.NewEntryOutputAdapter(root.Entry))
-	if err != nil {
-		if isRequestLevelDeviceError(err) {
-			return nil, err
+	if len(updates) > 0 || len(deletes) > 0 {
+		dataResp, err := d.applyIntent(ctx, adapter.NewEntryOutputAdapter(root.Entry))
+		if err != nil {
+			if isRequestLevelDeviceError(err) {
+				return nil, err
+			}
+			result.FailDevice(err)
+			return result, err
 		}
-		result.FailDevice(err)
-		return result, err
+		result.Warnings = append(result.Warnings, dataResp.GetWarnings()...)
+		log.Info("transaction applied")
+	} else {
+		log.Info("transaction has no device change, skipping the device set")
 	}
-	result.Warnings = append(result.Warnings, dataResp.GetWarnings()...)
-
-	log.Info("transaction applied")
 
 	/////////////////////////////////////
 	// update intent in intended store //
