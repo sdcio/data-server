@@ -821,9 +821,11 @@ func TestTransactionSet_ReplaceDryRunReportsSuccessWhenItWouldCommit(t *testing.
 	})
 }
 
+// A replace alone sets the device once: after the replace nothing else of the
+// request changes the device.
 func TestTransactionSet_ReplaceAloneCommits(t *testing.T) {
 	f := newOutcomeFixture(t)
-	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(2)
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
 	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(2)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", nil, f.replace(t, replacedDoc), time.Minute, false)
@@ -834,6 +836,267 @@ func TestTransactionSet_ReplaceAloneCommits(t *testing.T) {
 	assertAllSucceeded(t, rsp, consts.ReplaceIntentName)
 	if err := f.ds.TransactionConfirm(context.Background(), "tx"); err != nil {
 		t.Errorf("a committed transaction must await a confirm: %v", err)
+	}
+}
+
+// deviceChange is what a southbound Set received: updated leaf values by XPath
+// and deleted XPaths.
+type deviceChange struct {
+	updates map[string]string
+	deletes []string
+}
+
+// recordSet makes the next southbound Set accept the change and record it into got.
+func (f *outcomeFixture) recordSet(t *testing.T, got *deviceChange) {
+	t.Helper()
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, source targettypes.TargetSource) (*sdcpb.SetDataResponse, error) {
+		updates, uerr := source.ToProtoUpdates(ctx, true)
+		deletes, derr := source.ToProtoDeletes(ctx)
+		if uerr != nil || derr != nil {
+			t.Errorf("reading the device change: %v, %v", uerr, derr)
+		}
+		*got = deviceChange{updates: map[string]string{}}
+		for _, u := range updates {
+			got.updates[u.GetPath().ToXPath(false)] = u.GetValue().ToString()
+		}
+		for _, p := range deletes {
+			got.deletes = append(got.deletes, p.ToXPath(false))
+		}
+		return &sdcpb.SetDataResponse{}, nil
+	}).Times(1)
+}
+
+const ethernet11Description = "/interface[name=ethernet-1/1]/description"
+
+// shadowingOrphan is an orphan-deleted intent above a lower-priority intent
+// claiming the same leaf; Running holds the orphan's value.
+var shadowingOrphan = []storedIntent{
+	{name: "orphaned", priority: 10, doc: interfaceDoc("ethernet-1/1", "orphan value")},
+	{name: "lower", priority: 20, doc: interfaceDoc("ethernet-1/1", "lower value")},
+}
+
+func TestTransactionSet_OrphanDeleteShadowingALowerIntentPushesTheLowerValue(t *testing.T) {
+	f := newOutcomeFixture(t, shadowingOrphan...)
+	f.withRunning(t, interfaceDoc("ethernet-1/1", "orphan value"))
+	var got deviceChange
+	f.recordSet(t, &got)
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, "orphaned")
+	if v := got.updates[ethernet11Description]; v != "lower value" {
+		t.Errorf("device got description %q, want the lower intent's value; change %+v", v, got)
+	}
+	if len(got.deletes) != 0 {
+		t.Errorf("device got deletes %q, want none", got.deletes)
+	}
+}
+
+// runningValue returns the value of the leaf at xpath in Running, or "".
+func (f *outcomeFixture) runningValue(t *testing.T, xpath string) string {
+	t.Helper()
+	running, err := f.ds.GetIntent(context.Background(), consts.RunningIntentName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, err := running.ToProtoUpdates(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range updates {
+		if u.GetPath().ToXPath(false) == xpath {
+			return u.GetValue().ToString()
+		}
+	}
+	return ""
+}
+
+func TestTransactionSet_UnclaimedOrphanDeleteLeavesItsValuesInRunning(t *testing.T) {
+	f := newOutcomeFixture(t, storedIntent{name: "orphaned", priority: 10, doc: interfaceDoc("ethernet-1/1", "orphan value")})
+	f.withRunning(t, interfaceDoc("ethernet-1/1", "orphan value"))
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, "orphaned")
+	if d := f.runningValue(t, ethernet11Description); d != "orphan value" {
+		t.Errorf("running description = %q, want the orphaned value to stay", d)
+	}
+	if err := f.ds.TransactionConfirm(context.Background(), "tx"); err != nil {
+		t.Errorf("a committed transaction must await a confirm: %v", err)
+	}
+}
+
+func TestTransactionSet_StoreFailureWithoutADeviceChangeAbortsEveryIntent(t *testing.T) {
+	f := newOutcomeFixture(t, storedIntent{name: "orphaned", priority: 10, doc: interfaceDoc("ethernet-1/1", "orphan value")})
+	f.withRunning(t, interfaceDoc("ethernet-1/1", "orphan value"))
+	f.ds.sbi = nil
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(errors.New("disk full")).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
+	if err != nil {
+		t.Fatalf("a store failure must answer with a result, got error %v", err)
+	}
+
+	assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusAborted, "disk full", "orphaned")
+}
+
+func TestTransactionSet_DeviceRejectionOfTheTakeoverFailsTheOrphanDelete(t *testing.T) {
+	f := newOutcomeFixture(t, shadowingOrphan...)
+	f.withRunning(t, interfaceDoc("ethernet-1/1", "orphan value"))
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, errors.New("device says no")).Times(1)
+
+	intents := []*types.TransactionIntent{
+		orphanDeleteIntent("orphaned", 10),
+		f.intent(t, "updated", 30, interfaceDoc("ethernet-1/2", "updated")),
+	}
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, nil, time.Minute, false)
+	if err != nil {
+		t.Fatalf("a device rejection must answer with a result, got error %v", err)
+	}
+
+	assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusFailed, "device says no", "orphaned", "updated")
+}
+
+func TestTransactionSet_ResentOrphanDeleteOfAGoneIntentSucceeds(t *testing.T) {
+	f := newOutcomeFixture(t)
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, "orphaned")
+}
+
+// explicitDeleteIntent deletes the given XPaths from the target and has no content.
+func explicitDeleteIntent(t *testing.T, name string, priority int32, xpaths ...string) *types.TransactionIntent {
+	t.Helper()
+	ti := types.NewTransactionIntent(name, priority)
+	for _, xp := range xpaths {
+		p, err := sdcpb.ParsePath(xp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ti.AddExplicitDeletes([]*sdcpb.Path{p})
+	}
+	return ti
+}
+
+func TestTransactionSet_ExplicitDeleteAloneReachesTheDevice(t *testing.T) {
+	f := newOutcomeFixture(t)
+	f.withRunning(t, interfaceDoc("ethernet-1/1", "unmanaged"))
+	var got deviceChange
+	f.recordSet(t, &got)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed("deleter")).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{explicitDeleteIntent(t, "deleter", 10, ethernet11Description)}, nil, time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, "deleter")
+	if !slices.Equal(got.deletes, []string{ethernet11Description}) || len(got.updates) != 0 {
+		t.Errorf("device got %+v, want only the delete of %s", got, ethernet11Description)
+	}
+}
+
+// Without a southbound connection a transaction commits only when its computed
+// device change is empty; otherwise it answers "not connected" without a result.
+func TestTransactionSet_TargetNotConnectedCommitsOnlyWithoutADeviceChange(t *testing.T) {
+	const runningDoc = `{"interface":[{"name":"ethernet-1/1","description":"orphan value"},{"name":"ethernet-1/2","description":"sibling"}]}`
+	orphaned := storedIntent{name: "orphaned", priority: 10, doc: interfaceDoc("ethernet-1/1", "orphan value")}
+	sibling := storedIntent{name: "sibling", priority: 30, doc: interfaceDoc("ethernet-1/2", "sibling")}
+
+	cases := map[string]struct {
+		stored []storedIntent
+		// intents are sent next to the orphan delete of "orphaned".
+		intents     func(t *testing.T, f *outcomeFixture) []*types.TransactionIntent
+		wantNotConn bool
+	}{
+		"orphan delete alone, unclaimed": {
+			stored: []storedIntent{orphaned},
+		},
+		"orphan delete with an unchanged sibling re-sent": {
+			stored: []storedIntent{orphaned, sibling},
+			intents: func(t *testing.T, f *outcomeFixture) []*types.TransactionIntent {
+				return []*types.TransactionIntent{f.intent(t, "sibling", 30, interfaceDoc("ethernet-1/2", "sibling"))}
+			},
+		},
+		"orphan delete shadowing a lower-priority intent": {
+			stored:      shadowingOrphan,
+			wantNotConn: true,
+		},
+		"orphan delete with a changed sibling": {
+			stored: []storedIntent{orphaned, sibling},
+			intents: func(t *testing.T, f *outcomeFixture) []*types.TransactionIntent {
+				return []*types.TransactionIntent{f.intent(t, "sibling", 30, interfaceDoc("ethernet-1/2", "changed"))}
+			},
+			wantNotConn: true,
+		},
+		"orphan delete with an explicit delete": {
+			stored: []storedIntent{orphaned},
+			intents: func(t *testing.T, f *outcomeFixture) []*types.TransactionIntent {
+				return []*types.TransactionIntent{explicitDeleteIntent(t, "deleter", 20, "/interface[name=ethernet-1/2]/description")}
+			},
+			wantNotConn: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newOutcomeFixture(t, tc.stored...)
+			f.withRunning(t, runningDoc)
+			f.ds.sbi = nil
+			intents := []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}
+			if tc.intents != nil {
+				intents = append(intents, tc.intents(t, f)...)
+			}
+			names := make([]string, 0, len(intents))
+			for _, i := range intents {
+				names = append(names, i.GetName())
+			}
+			if !tc.wantNotConn {
+				f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
+				for _, n := range names[1:] {
+					f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(n)).Return(nil).Times(1)
+				}
+				f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+			}
+
+			rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, nil, time.Minute, false)
+
+			if tc.wantNotConn {
+				if !errors.Is(err, targettypes.ErrNotConnected) {
+					t.Errorf("got error %v, want %v", err, targettypes.ErrNotConnected)
+				}
+				if rsp != nil {
+					t.Errorf("got result %v, want none", rsp)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertAllSucceeded(t, rsp, names...)
+			if d := f.runningValue(t, ethernet11Description); d != "orphan value" {
+				t.Errorf("running description = %q, want the orphaned value to stay", d)
+			}
+			if err := f.ds.TransactionConfirm(context.Background(), "tx"); err != nil {
+				t.Errorf("a committed transaction must await a confirm: %v", err)
+			}
+		})
 	}
 }
 
