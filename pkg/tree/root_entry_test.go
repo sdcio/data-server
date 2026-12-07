@@ -13,6 +13,7 @@ import (
 	schemaClient "github.com/sdcio/data-server/pkg/datastore/clients/schema"
 	"github.com/sdcio/data-server/pkg/pool"
 	"github.com/sdcio/data-server/pkg/tree/api"
+	"github.com/sdcio/data-server/pkg/tree/consts"
 	jsonImporter "github.com/sdcio/data-server/pkg/tree/importer/json"
 	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/processors"
@@ -419,6 +420,50 @@ func TestRootEntry_DeleteSubtreePaths(t *testing.T) {
 			fmt.Println(root.String())
 
 		})
+	}
+}
+
+func TestRootEntry_FinishInsertionPhase_ExplicitDeleteOfMissingPathIsSkipped(t *testing.T) {
+	ctx := context.Background()
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	scb, err := testhelper.GetSchemaClientBound(t, mockCtrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))
+	root, err := NewTreeRoot(ctx, NewTreeContext(scb, p))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runningJSON := map[string]any{
+		"doublekey": []any{
+			map[string]any{"key1": "k1bar", "key2": "k2foo", "mandato": "val1"},
+			map[string]any{"key1": "k1bar", "key2": "k2other", "mandato": "val2"},
+		},
+	}
+	if _, err := root.ImportConfig(ctx, &sdcpb.Path{}, jsonImporter.NewJsonTreeImporter(runningJSON, consts.RunningIntentName, consts.RunningValuesPrio, false), testhelper.FlagsExisting, p); err != nil {
+		t.Fatal(err)
+	}
+
+	ps := sdcpb.NewPathSet().
+		AddPath(&sdcpb.Path{Elem: []*sdcpb.PathElem{{Name: "doublekey", Key: map[string]string{"key1": "missing", "key2": "missing"}}, {Name: "mandato"}}}).
+		AddPath(&sdcpb.Path{Elem: []*sdcpb.PathElem{{Name: "doublekey", Key: map[string]string{"key1": "k1bar", "key2": "k2foo"}}}})
+	root.GetTreeContext().ExplicitDeletes().Add(consts.RevertRunningName, consts.RevertRunningPrio, ps)
+
+	if err := root.FinishInsertionPhase(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	dels, err := ops.GetDeletes(root.Entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/doublekey[key1=k1bar][key2=k2foo]"}
+	if diff := cmp.Diff(want, dels.SdcpbPaths().ToXPathSlice()); diff != "" {
+		t.Fatalf("GetDeletes() mismatch (-want +got):\n%s", diff)
 	}
 }
 
