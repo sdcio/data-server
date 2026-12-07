@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sdcio/data-server/pkg/datastore"
+	nctypes "github.com/sdcio/data-server/pkg/datastore/target/netconf/types"
 	targettypes "github.com/sdcio/data-server/pkg/datastore/target/types"
 	"github.com/sdcio/data-server/pkg/datastore/types"
 	"google.golang.org/grpc/codes"
@@ -29,6 +30,10 @@ func TestTranslateInternalToGrpcError(t *testing.T) {
 		},
 		"transaction ongoing -> Aborted": {
 			err:      types.ErrTransactionOngoing,
+			wantCode: codes.Aborted,
+		},
+		"wrapped device locked -> Aborted": {
+			err:      fmt.Errorf("some.datastore: %w", nctypes.ErrLockHeld),
 			wantCode: codes.Aborted,
 		},
 		"not connected -> Unavailable": {

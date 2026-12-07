@@ -158,7 +158,8 @@ func (s *Server) TransactionCancel(ctx context.Context, req *sdcpb.TransactionCa
 // translateInternalToGrpcError central function to map internal errors to grpc error codes
 func translateInternalToGrpcError(err error) error {
 	switch {
-	case errors.Is(err, datastore.ErrDatastoreLocked), errors.Is(err, types.ErrTransactionOngoing):
+	case errors.Is(err, datastore.ErrDatastoreLocked), errors.Is(err, types.ErrTransactionOngoing),
+		errors.Is(err, targettypes.ErrDeviceLocked):
 		return status.Error(codes.Aborted, err.Error())
 	case errors.Is(err, targettypes.ErrNotConnected):
 		return status.Error(codes.Unavailable, err.Error())

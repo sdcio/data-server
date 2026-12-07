@@ -14,9 +14,25 @@
 
 package types
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+
+	targettypes "github.com/sdcio/data-server/pkg/datastore/target/types"
+)
 
 // ErrCapabilitiesChanged marks an rpc-error with severity error, error-tag
 // resource-denied, and error-app-tag capabilities-changed: the device rejects
 // RPCs on the current session because its capability set changed after hello.
 var ErrCapabilitiesChanged = errors.New("device capabilities changed")
+
+// ErrLockHeld marks a lock rpc-error carrying error-info/session-id: another
+// NETCONF session or non-NETCONF management entity holds the target lock.
+// It wraps targettypes.ErrDeviceLocked so callers outside the NETCONF package
+// can classify it.
+var ErrLockHeld = fmt.Errorf("%w: held by another entity", targettypes.ErrDeviceLocked)
+
+// ErrLockHeldBySelf marks a lock rpc-error whose error-info/session-id is this
+// session's own id: the session already holds the lock, which only happens
+// after an earlier unlock was lost. Waiting never resolves it.
+var ErrLockHeldBySelf = errors.New("datastore lock already held by this session")
