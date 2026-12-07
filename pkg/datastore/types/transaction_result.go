@@ -125,6 +125,26 @@ func (r *TransactionResult) FailValidation() {
 	}
 }
 
+// FailDevice marks every intent FAILED with the device error and the
+// transaction FAILED; a device error cannot be attributed to a single intent.
+func (r *TransactionResult) FailDevice(err error) {
+	r.failAll(TransactionIntentStatusFailed, err.Error())
+}
+
+// AbortAfterDeviceSet marks every intent ABORTED with err and the transaction
+// FAILED, for a failure to write the stores after the device accepted the set.
+func (r *TransactionResult) AbortAfterDeviceSet(err error) {
+	r.failAll(TransactionIntentStatusAborted, fmt.Sprintf("aborted: %v", err))
+}
+
+func (r *TransactionResult) failAll(status TransactionIntentStatus, reason string) {
+	r.Status = TransactionStatusFailed
+	for _, ir := range r.Intents {
+		ir.Status = status
+		ir.Errors = []string{reason}
+	}
+}
+
 // String renders the transaction status and each intent's status and errors, sorted by intent name.
 func (r *TransactionResult) String() string {
 	sb := &strings.Builder{}

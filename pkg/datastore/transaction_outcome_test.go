@@ -2,6 +2,7 @@ package datastore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sdcio/data-server/mocks/mocktarget"
 	"github.com/sdcio/data-server/pkg/config"
 	schemaClient "github.com/sdcio/data-server/pkg/datastore/clients/schema"
+	targettypes "github.com/sdcio/data-server/pkg/datastore/target/types"
 	"github.com/sdcio/data-server/pkg/datastore/types"
 	"github.com/sdcio/data-server/pkg/pool"
 	"github.com/sdcio/data-server/pkg/tree"
@@ -23,6 +25,8 @@ import (
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 	"github.com/sdcio/sdc-protos/tree_persist"
 	"go.uber.org/mock/gomock"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // outcomeFixture is a Datastore with an empty Running, the given intents in the
@@ -358,6 +362,174 @@ func TestTransactionSet_DryRunReportsSuccessWhenItWouldCommit(t *testing.T) {
 
 	assertAllSucceeded(t, rsp, "warned", "deleted", "orphaned")
 	assertOwnLeafrefWarning(t, rsp, "warned")
+}
+
+// updateDeleteOrphan returns an update, a delete and an orphan delete of the
+// stored deletedAndOrphaned, the intents of the tests failing after validation.
+func (f *outcomeFixture) updateDeleteOrphan(t *testing.T) []*types.TransactionIntent {
+	t.Helper()
+	return []*types.TransactionIntent{
+		f.intent(t, "updated", 10, interfaceDoc("ethernet-1/1", "updated")),
+		deleteIntent("deleted", 30),
+		orphanDeleteIntent("orphaned", 40),
+	}
+}
+
+// assertAllWithStatus checks that every one of names, and nothing else, has
+// status want and the single reason wantReason, the transaction is FAILED, and
+// confirming it fails.
+func assertAllWithStatus(t *testing.T, f *outcomeFixture, rsp *types.TransactionResult, want types.TransactionIntentStatus, wantReason string, names ...string) {
+	t.Helper()
+	if rsp == nil {
+		t.Fatal("got no result")
+	}
+	if rsp.Status != types.TransactionStatusFailed {
+		t.Errorf("transaction status = %v, want FAILED", rsp.Status)
+	}
+	if len(rsp.Intents) != len(names) {
+		t.Errorf("got outcomes for %d intents, want %d: %v", len(rsp.Intents), len(names), rsp)
+	}
+	for _, name := range names {
+		o := rsp.Intents[name]
+		if o == nil || o.Status != want {
+			t.Errorf("%s: got %+v, want %v", name, o, want)
+			continue
+		}
+		if len(o.Errors) != 1 || !strings.Contains(o.Errors[0], wantReason) {
+			t.Errorf("%s: errors %q, want one reason containing %q", name, o.Errors, wantReason)
+		}
+	}
+	if err := f.ds.TransactionConfirm(context.Background(), "tx"); err == nil {
+		t.Error("a failed transaction must not await a confirm")
+	}
+}
+
+func TestTransactionSet_DeviceRejectionFailsEveryIntent(t *testing.T) {
+	f := newOutcomeFixture(t, deletedAndOrphaned...)
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, errors.New("device says no")).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), nil, time.Minute, false)
+	if err != nil {
+		t.Fatalf("a device rejection must answer with a result, got error %v", err)
+	}
+
+	assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusFailed, "device says no", "updated", "deleted", "orphaned")
+}
+
+func TestTransactionSet_DeviceStatusErrorsFailEveryIntent(t *testing.T) {
+	for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted} {
+		t.Run(code.String(), func(t *testing.T) {
+			f := newOutcomeFixture(t, deletedAndOrphaned...)
+			f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, status.Error(code, "device gave up")).Times(1)
+
+			rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), nil, time.Minute, false)
+			if err != nil {
+				t.Fatalf("a device error must answer with a result, got error %v", err)
+			}
+
+			assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusFailed, "device gave up", "updated", "deleted", "orphaned")
+		})
+	}
+}
+
+func TestTransactionSet_IntendedStoreWriteFailureAbortsEveryIntent(t *testing.T) {
+	f := newOutcomeFixture(t, deletedAndOrphaned...)
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed("updated")).Return(errors.New("disk full")).Times(1)
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), nil, time.Minute, false)
+	if err != nil {
+		t.Fatalf("a store failure after the device set must answer with a result, got error %v", err)
+	}
+
+	assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusAborted, "disk full", "updated", "deleted", "orphaned")
+}
+
+func TestTransactionSet_IntentDeleteFailureAbortsEveryIntent(t *testing.T) {
+	f := newOutcomeFixture(t, deletedAndOrphaned...)
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed("updated")).Return(nil).AnyTimes()
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).AnyTimes()
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "deleted", true).Return(errors.New("disk full")).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), nil, time.Minute, false)
+	if err != nil {
+		t.Fatalf("a store failure after the device set must answer with a result, got error %v", err)
+	}
+
+	assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusAborted, "disk full", "updated", "deleted", "orphaned")
+}
+
+func TestTransactionSet_RunningWritebackFailureAbortsEveryIntent(t *testing.T) {
+	f := newOutcomeFixture(t, deletedAndOrphaned...)
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed("updated")).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "deleted", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(errors.New("disk full")).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), nil, time.Minute, false)
+	if err != nil {
+		t.Fatalf("a writeback failure after the device set must answer with a result, got error %v", err)
+	}
+
+	assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusAborted, "disk full", "updated", "deleted", "orphaned")
+}
+
+func TestTransactionSet_RequestLevelFailuresAnswerWithAnErrorAndNoResult(t *testing.T) {
+	cases := map[string]struct {
+		arrange func(t *testing.T, f *outcomeFixture)
+		wantErr error
+	}{
+		"datastore locked": {
+			arrange: func(t *testing.T, f *outcomeFixture) {
+				f.ds.dmutex.Lock()
+				t.Cleanup(f.ds.dmutex.Unlock)
+			},
+			wantErr: ErrDatastoreLocked,
+		},
+		"transaction ongoing": {
+			arrange: func(t *testing.T, f *outcomeFixture) {
+				if _, err := f.ds.transactionManager.RegisterTransaction(context.Background(), types.NewTransaction("other", f.ds.transactionManager)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErr: types.ErrTransactionOngoing,
+		},
+		"no southbound connection": {
+			arrange: func(t *testing.T, f *outcomeFixture) {
+				f.ds.sbi = nil
+			},
+			wantErr: targettypes.ErrNotConnected,
+		},
+		"connection lost during the set": {
+			arrange: func(t *testing.T, f *outcomeFixture) {
+				f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, fmt.Errorf("target: %w: broken pipe", targettypes.ErrNotConnected)).Times(1)
+			},
+			wantErr: targettypes.ErrNotConnected,
+		},
+		"device locked": {
+			arrange: func(t *testing.T, f *outcomeFixture) {
+				f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, fmt.Errorf("%w: held by another session", targettypes.ErrDeviceLocked)).Times(1)
+			},
+			wantErr: targettypes.ErrDeviceLocked,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newOutcomeFixture(t, deletedAndOrphaned...)
+			tc.arrange(t, f)
+
+			rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), nil, time.Minute, false)
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("got error %v, want %v", err, tc.wantErr)
+			}
+			if rsp != nil {
+				t.Errorf("got result %v, want none", rsp)
+			}
+		})
+	}
 }
 
 func TestTransactionSet_NoOpReportsSuccessWithoutIntents(t *testing.T) {
