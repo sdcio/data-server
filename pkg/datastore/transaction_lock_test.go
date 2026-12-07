@@ -78,7 +78,7 @@ func TestTransactionSet_DryRunNoOpDoesNotPanic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rsp.GetWarnings()) == 0 {
+	if len(rsp.Warnings) == 0 {
 		t.Error("expected the no intents warning")
 	}
 	if err := ds.TransactionConfirm(context.Background(), "x"); err == nil {

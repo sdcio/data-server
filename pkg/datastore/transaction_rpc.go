@@ -191,8 +191,10 @@ func (d *Datastore) LoadAllButRunningIntents(ctx context.Context, root *tree.Roo
 	return intentNames, nil
 }
 
-// lowlevelTransactionSet
-func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *types.Transaction, dryRun bool) (*sdcpb.TransactionSetResponse, error) {
+// lowlevelTransactionSet applies the new intents of transaction and returns the
+// classified result. A validation failure returns the FAILED result together
+// with ErrValidation.
+func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *types.Transaction, dryRun bool) (*types.TransactionResult, error) {
 	log := logger.FromContext(ctx)
 	// create a new TreeRoot
 	d.syncTreeMutex.RLock()
@@ -284,20 +286,18 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 
 	log.V(logger.VDebug).Info("transaction validation stats", "transaction-id", transaction.GetTransactionId(), "stats", validationStats.String())
 
-	// prepare the response struct
-	result := &sdcpb.TransactionSetResponse{
-		Intents:  map[string]*sdcpb.TransactionSetResponseIntent{},
-		Update:   []*sdcpb.Update{},
-		Delete:   []*sdcpb.Path{},
-		Warnings: []string{},
+	result := types.NewTransactionResult()
+	for name := range transaction.GetNewIntents() {
+		result.EnsureIntent(name)
 	}
-
-	// process the validation results, adding them to the response
 	for intentName, intentValidationResult := range validationResult {
-		result.Intents[intentName] = &sdcpb.TransactionSetResponseIntent{
-			Warnings: intentValidationResult.WarningsString(),
-			Errors:   intentValidationResult.ErrorsString(),
+		// owners outside the request are reported only when they fail validation
+		if _, inRequest := transaction.GetNewIntents()[intentName]; !inRequest && len(intentValidationResult.Errors()) == 0 {
+			continue
 		}
+		ir := result.EnsureIntent(intentName)
+		ir.Warnings = intentValidationResult.WarningsString()
+		ir.Errors = intentValidationResult.ErrorsString()
 	}
 
 	// retrieve the data that is meant to be send southbound (towards the device)
@@ -319,8 +319,8 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		result.Delete = append(result.Delete, u.SdcpbPath())
 	}
 
-	// Error out if validation failed.
 	if validationResult.HasErrors() {
+		result.FailValidation()
 		return result, ErrValidation
 	}
 
@@ -329,6 +329,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 	// if it is a dry run, return now, skipping updating the device or the cache
 	if dryRun {
 		log.Info("transaction dry-run was successful")
+		result.Succeed()
 		return result, nil
 	}
 
@@ -389,6 +390,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 
 	log.Info("transaction completed")
 
+	result.Succeed()
 	return result, nil
 }
 
@@ -441,7 +443,10 @@ func (d *Datastore) writeBackSyncTree(ctx context.Context, updates api.LeafVaria
 	return nil
 }
 
-func (d *Datastore) TransactionSet(ctx context.Context, transactionId string, transactionIntents []*types.TransactionIntent, replaceIntent *types.TransactionIntent, transactionTimeout time.Duration, dryRun bool) (*sdcpb.TransactionSetResponse, error) {
+// TransactionSet applies transactionIntents (and replaceIntent, if set) as one
+// transaction. A validation failure answers with a FAILED result and a nil error;
+// an error means the transaction did not produce a result.
+func (d *Datastore) TransactionSet(ctx context.Context, transactionId string, transactionIntents []*types.TransactionIntent, replaceIntent *types.TransactionIntent, transactionTimeout time.Duration, dryRun bool) (*types.TransactionResult, error) {
 	log := logger.FromContext(ctx)
 	var err error
 	var transaction *types.Transaction
@@ -499,17 +504,17 @@ func (d *Datastore) TransactionSet(ctx context.Context, transactionId string, tr
 				return nil, err
 			}
 		}
-		return &sdcpb.TransactionSetResponse{
-			Warnings: []string{"no intents provided"},
-		}, nil
+		result := types.NewTransactionResult()
+		result.Warnings = append(result.Warnings, "no intents provided")
+		result.Succeed()
+		return result, nil
 	}
 
-	response, err := d.lowlevelTransactionSet(ctx, transaction, dryRun)
-	// if it is a validation error, we need to send the response while not successing the transaction guard
-	// since validation errors are transported in the response itself, not in the seperate error
+	result, err := d.lowlevelTransactionSet(ctx, transaction, dryRun)
+	// a validation failure is reported in the result; the transaction guard is not marked successful
 	if errors.Is(err, ErrValidation) {
-		log.Error(fmt.Errorf("%s", strings.Join(response.GetErrors(), ", ")), "transaction validation failed")
-		return response, nil
+		log.Error(err, "transaction validation failed", "outcome", result.String())
+		return result, nil
 	}
 	// if it is any other error, return a regular error
 	if err != nil {
@@ -525,7 +530,7 @@ func (d *Datastore) TransactionSet(ctx context.Context, transactionId string, tr
 
 		log.Info("transaction success")
 	}
-	return response, err
+	return result, nil
 }
 
 // commitTransaction starts the auto rollback timer of the transaction and keeps it registered,
