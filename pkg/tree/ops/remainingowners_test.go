@@ -70,6 +70,12 @@ func TestRemainingOwners(t *testing.T) {
 			want:  []string{"A", "B", consts.RunningIntentName},
 		},
 		{
+			name:  "replace counts like an intent",
+			steps: []step{existing(consts.ReplaceIntentName, consts.ReplaceValuesPrio, iface("ethernet-1/1", "replaced")), running(iface("ethernet-1/1", "run"))},
+			path:  ifacePath,
+			want:  []string{consts.ReplaceIntentName, consts.RunningIntentName},
+		},
+		{
 			name:  "deleted intent excluded",
 			steps: []step{existing("A", 5, iface("ethernet-1/1", "a")), existing("B", 10, iface("ethernet-1/1", "b")), remove("A", false)},
 			path:  ifacePath,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,8 @@ type outcomeFixture struct {
 	scb schemaClient.SchemaClientBound
 	sbi *mocktarget.MockTarget
 	ccb *mockcacheclient.MockCacheClientBound
+	// storeReadErr, when set, fails reading the stored intents.
+	storeReadErr error
 }
 
 // storedIntent is an intent in the intended store before the transaction.
@@ -62,16 +65,25 @@ func newOutcomeFixture(t *testing.T, stored ...storedIntent) *outcomeFixture {
 		storedIntents = append(storedIntents, storedIntentProto(t, scb, si))
 	}
 
+	f := &outcomeFixture{scb: scb}
 	ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
 	ccb.EXPECT().
 		IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- *tree_persist.Intent, errChan chan<- error) {
+			if f.storeReadErr != nil {
+				close(intentChan)
+				errChan <- f.storeReadErr
+				close(errChan)
+				return
+			}
 			for _, i := range storedIntents {
 				intentChan <- i
 			}
 			close(intentChan)
 			close(errChan)
 		}).AnyTimes()
+	ccb.EXPECT().IntentGet(gomock.Any(), consts.RunningIntentName).
+		Return(&tree_persist.Intent{IntentName: consts.RunningIntentName}, nil).AnyTimes()
 
 	sbi := mocktarget.NewMockTarget(ctrl)
 
@@ -95,7 +107,8 @@ func newOutcomeFixture(t *testing.T, stored ...storedIntent) *outcomeFixture {
 		schemaClient:  scb,
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
-	return &outcomeFixture{ds: ds, scb: scb, sbi: sbi, ccb: ccb}
+	f.ds, f.sbi, f.ccb = ds, sbi, ccb
+	return f
 }
 
 // intent builds a transaction intent from an RFC7951 JSON document at the root.
@@ -634,6 +647,243 @@ func TestTransactionSet_NoOpReportsSuccessWithoutIntents(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertAllSucceeded(t, rsp)
+		})
+	}
+}
+
+// replacedDoc is replace content that validates cleanly.
+var replacedDoc = interfaceDoc("ethernet-1/9", "replaced")
+
+func (f *outcomeFixture) replace(t *testing.T, jsonDoc string) *types.TransactionIntent {
+	t.Helper()
+	return f.intent(t, consts.ReplaceIntentName, consts.ReplaceValuesPrio, jsonDoc)
+}
+
+func TestTransactionSet_ReplaceSuccessReportsTheReplaceIntentWithItsWarnings(t *testing.T) {
+	f := newOutcomeFixture(t)
+	gomock.InOrder(
+		f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{Warnings: []string{"device warns on replace"}}, nil),
+		f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil),
+	)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(2)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed("clean")).Return(nil).Times(1)
+
+	intents := []*types.TransactionIntent{f.intent(t, "clean", 10, interfaceDoc("ethernet-1/1", "clean"))}
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, f.replace(t, optionalLeafrefWarningDoc), time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, "clean", consts.ReplaceIntentName)
+	want := []string{optionalLeafrefWarning, "device warns on replace"}
+	if o := rsp.Intents[consts.ReplaceIntentName]; o == nil || !slices.Equal(o.Warnings, want) {
+		t.Errorf("replace: got %+v, want warnings %q", o, want)
+	}
+	if err := f.ds.TransactionConfirm(context.Background(), "tx"); err != nil {
+		t.Errorf("a committed transaction must await a confirm: %v", err)
+	}
+}
+
+func TestTransactionSet_ReplaceValidationFailureFailsTheReplaceIntentAndAbortsOthers(t *testing.T) {
+	cases := map[string]struct {
+		doc    string
+		reason string
+	}{
+		"leaf finding":      {doc: invalidPatternDoc, reason: "patterntest"},
+		"container finding": {doc: missingMandatoryDoc("x"), reason: "mandatory child [mandato]"},
+	}
+	for name, tc := range cases {
+		for _, dryRun := range []bool{false, true} {
+			t.Run(name+"/"+runName(dryRun), func(t *testing.T) {
+				f := newOutcomeFixture(t, deletedAndOrphaned...)
+
+				rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), f.replace(t, tc.doc), time.Minute, dryRun)
+				if err != nil {
+					t.Fatalf("validation failure must answer with a result, got error %v", err)
+				}
+
+				assertValidationOutcome(t, rsp, []string{consts.ReplaceIntentName}, tc.reason, []string{"updated", "deleted", "orphaned"}, consts.ReplaceIntentName)
+				if !dryRun {
+					if err := f.ds.TransactionConfirm(context.Background(), "tx"); err == nil {
+						t.Error("a failed transaction must not await a confirm")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTransactionSet_ReplaceDeviceRejectionFailsEveryIntent(t *testing.T) {
+	f := newOutcomeFixture(t, deletedAndOrphaned...)
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, errors.New("device says no to replace")).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), f.replace(t, replacedDoc), time.Minute, false)
+	if err != nil {
+		t.Fatalf("a device rejection must answer with a result, got error %v", err)
+	}
+
+	assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusFailed, "device says no to replace", "updated", "deleted", "orphaned", consts.ReplaceIntentName)
+}
+
+func TestTransactionSet_ReplaceRunningWritebackFailureAbortsEveryIntent(t *testing.T) {
+	f := newOutcomeFixture(t, deletedAndOrphaned...)
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(errors.New("disk full")).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), f.replace(t, replacedDoc), time.Minute, false)
+	if err != nil {
+		t.Fatalf("a writeback failure after the device set must answer with a result, got error %v", err)
+	}
+
+	assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusAborted, "disk full", "updated", "deleted", "orphaned", consts.ReplaceIntentName)
+}
+
+func TestTransactionSet_ReplaceRequestLevelDeviceErrorAnswersWithAnError(t *testing.T) {
+	f := newOutcomeFixture(t, deletedAndOrphaned...)
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, fmt.Errorf("%w: held by another session", targettypes.ErrDeviceLocked)).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), f.replace(t, replacedDoc), time.Minute, false)
+	if !errors.Is(err, targettypes.ErrDeviceLocked) {
+		t.Errorf("got error %v, want %v", err, targettypes.ErrDeviceLocked)
+	}
+	if rsp != nil {
+		t.Errorf("got result %v, want none", rsp)
+	}
+}
+
+// The replace intent is an intent of the transaction: a sibling failing after
+// the replace validated or was applied fails the transaction for it as well.
+func TestTransactionSet_ReplaceIsClassifiedWithTheRestOfTheTransaction(t *testing.T) {
+	t.Run("sibling validation failure", func(t *testing.T) {
+		for _, dryRun := range []bool{false, true} {
+			t.Run(runName(dryRun), func(t *testing.T) {
+				f := newOutcomeFixture(t)
+				if !dryRun {
+					f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
+					f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+				}
+				intents := []*types.TransactionIntent{
+					f.intent(t, "bad", 10, invalidPatternDoc),
+					f.intent(t, "clean", 20, interfaceDoc("ethernet-1/1", "clean")),
+				}
+
+				rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, f.replace(t, optionalLeafrefWarningDoc), time.Minute, dryRun)
+				if err != nil {
+					t.Fatalf("validation failure must answer with a result, got error %v", err)
+				}
+
+				assertValidationOutcome(t, rsp, []string{"bad"}, "patterntest", []string{"clean", consts.ReplaceIntentName}, "bad")
+				assertOwnLeafrefWarning(t, rsp, consts.ReplaceIntentName)
+			})
+		}
+	})
+	t.Run("device rejection of the intents", func(t *testing.T) {
+		f := newOutcomeFixture(t)
+		gomock.InOrder(
+			f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil),
+			f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, errors.New("device says no")),
+		)
+		f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+		intents := []*types.TransactionIntent{f.intent(t, "clean", 10, interfaceDoc("ethernet-1/1", "clean"))}
+
+		rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, f.replace(t, replacedDoc), time.Minute, false)
+		if err != nil {
+			t.Fatalf("a device rejection must answer with a result, got error %v", err)
+		}
+
+		assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusFailed, "device says no", "clean", consts.ReplaceIntentName)
+	})
+}
+
+func TestTransactionSet_ReplaceDryRunReportsSuccessWhenItWouldCommit(t *testing.T) {
+	t.Run("with other intents", func(t *testing.T) {
+		f := newOutcomeFixture(t, deletedAndOrphaned...)
+
+		rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), f.replace(t, optionalLeafrefWarningDoc), time.Minute, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		assertAllSucceeded(t, rsp, "updated", "deleted", "orphaned", consts.ReplaceIntentName)
+		assertOwnLeafrefWarning(t, rsp, consts.ReplaceIntentName)
+	})
+	t.Run("alone", func(t *testing.T) {
+		f := newOutcomeFixture(t)
+
+		rsp, err := f.ds.TransactionSet(context.Background(), "tx", nil, f.replace(t, optionalLeafrefWarningDoc), time.Minute, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		assertAllSucceeded(t, rsp, consts.ReplaceIntentName)
+		assertOwnLeafrefWarning(t, rsp, consts.ReplaceIntentName)
+	})
+}
+
+func TestTransactionSet_ReplaceAloneCommits(t *testing.T) {
+	f := newOutcomeFixture(t)
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(2)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(2)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", nil, f.replace(t, replacedDoc), time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, consts.ReplaceIntentName)
+	if err := f.ds.TransactionConfirm(context.Background(), "tx"); err != nil {
+		t.Errorf("a committed transaction must await a confirm: %v", err)
+	}
+}
+
+// Once the replace reached the device, nothing of the request is "not
+// attempted" any more: a later error aborts every intent instead of answering
+// with an error.
+func TestTransactionSet_ErrorAfterTheReplaceReachedTheDeviceAbortsEveryIntent(t *testing.T) {
+	cases := map[string]struct {
+		arrange    func(t *testing.T, f *outcomeFixture)
+		wantReason string
+	}{
+		"second set device locked": {
+			arrange: func(t *testing.T, f *outcomeFixture) {
+				gomock.InOrder(
+					f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil),
+					f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, fmt.Errorf("%w: held by another session", targettypes.ErrDeviceLocked)),
+				)
+			},
+			wantReason: "held by another session",
+		},
+		"second set not connected": {
+			arrange: func(t *testing.T, f *outcomeFixture) {
+				gomock.InOrder(
+					f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil),
+					f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, fmt.Errorf("target: %w: broken pipe", targettypes.ErrNotConnected)),
+				)
+			},
+			wantReason: "broken pipe",
+		},
+		"stored intents cannot be read": {
+			arrange: func(t *testing.T, f *outcomeFixture) {
+				f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
+				f.storeReadErr = errors.New("store unreadable")
+			},
+			wantReason: "store unreadable",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newOutcomeFixture(t)
+			f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+			tc.arrange(t, f)
+			intents := []*types.TransactionIntent{f.intent(t, "clean", 10, interfaceDoc("ethernet-1/1", "clean"))}
+
+			rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, f.replace(t, replacedDoc), time.Minute, false)
+			if err != nil {
+				t.Fatalf("an error after the replace reached the device must answer with a result, got error %v", err)
+			}
+
+			assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusAborted, tc.wantReason, "clean", consts.ReplaceIntentName)
 		})
 	}
 }

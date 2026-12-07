@@ -13,7 +13,7 @@ import (
 // (e included) after the pending transaction, descending active choice cases
 // only. An intent counts with any variant without the delete flag, so deleted
 // intents, dropped leaves, orphan deletes and explicit deletes do not.
-// Running counts only on leaves that remain; default and replace never count.
+// Running counts only on leaves that remain; default never counts.
 func RemainingOwners(e api.Entry) []string {
 	set := map[string]struct{}{}
 	collectRemainingOwners(e, set)
@@ -25,7 +25,7 @@ func collectRemainingOwners(e api.Entry, set map[string]struct{}) {
 	runningRemains := false
 	for le := range lvs.Items() {
 		switch le.Owner() {
-		case consts.DefaultsIntentName, consts.ReplaceIntentName:
+		case consts.DefaultsIntentName:
 		case consts.RunningIntentName:
 			runningRemains = true
 		default:
