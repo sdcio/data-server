@@ -57,9 +57,9 @@ func (s TransactionIntentStatus) String() string {
 
 // TransactionResult is the Datastore's answer to a transaction: an outcome per
 // intent of the request keyed by intent name, a status for the transaction as a
-// whole, and the updates and deletes computed for the target. Owners outside the
-// request appear only when they fail validation. Request-level problems where
-// nothing was attempted are returned as errors instead.
+// whole, and the updates and deletes computed for the target. Only intents of
+// the request appear. Request-level problems where nothing was attempted are
+// returned as errors instead.
 type TransactionResult struct {
 	Status   TransactionStatus
 	Intents  map[string]*TransactionIntentResult
@@ -104,8 +104,11 @@ func (r *TransactionResult) Succeed() {
 }
 
 // FailValidation marks every intent that carries errors FAILED and every other
-// intent ABORTED with a reason naming the failed intents; the transaction is FAILED.
-func (r *TransactionResult) FailValidation() {
+// intent ABORTED; the transaction is FAILED. The abort reason names the failed
+// intents and the owners in outside: owners that are not intents of the
+// request (stored intents, running, the unattributed placeholder) and have
+// validation errors.
+func (r *TransactionResult) FailValidation(outside []string) {
 	r.Status = TransactionStatusFailed
 	var failed []string
 	for name, ir := range r.Intents {
@@ -114,7 +117,15 @@ func (r *TransactionResult) FailValidation() {
 		}
 	}
 	slices.Sort(failed)
-	reason := fmt.Sprintf("aborted: validation failed on intent(s) %s", quoteJoin(failed))
+	outside = slices.Sorted(slices.Values(outside))
+	var causes []string
+	if len(failed) > 0 {
+		causes = append(causes, fmt.Sprintf("on intent(s) %s", quoteJoin(failed)))
+	}
+	if len(outside) > 0 {
+		causes = append(causes, fmt.Sprintf("on %s outside the transaction", quoteJoin(outside)))
+	}
+	reason := fmt.Sprintf("aborted: validation failed %s", strings.Join(causes, " and "))
 	for _, ir := range r.Intents {
 		if len(ir.Errors) > 0 {
 			ir.Status = TransactionIntentStatusFailed

@@ -42,13 +42,8 @@ func validateMustStatements(ctx context.Context, e api.Entry, resultChan chan<- 
 		lexer.Parse()
 		prog, err := lexer.CreateProgram(exprStr)
 		if err != nil {
-			owner := "unknown"
-			highest := e.GetLeafVariants().GetHighestPrecedence(false, false, false)
-			if highest != nil {
-				owner = highest.Owner()
-			}
-			resultChan <- types.NewValidationResultEntry(owner, err, types.ValidationResultEntryTypeError)
-			return
+			resultChan <- types.NewValidationResultEntry(schemaDefectOwner(e), err, types.ValidationResultEntryTypeError)
+			continue
 		}
 		machine := xpath.NewMachine(exprStr, prog, exprStr)
 
@@ -67,17 +62,12 @@ func validateMustStatements(ctx context.Context, e api.Entry, resultChan chan<- 
 				log.Error(err, "stack underflow", "path", e.SdcpbPath().ToXPath(false), "must-expression", exprStr)
 				continue
 			}
-			owner := "unknown"
-
-			// must statement might be assigned on a container, hence we might not have any LeafVariants
-			leafVariants := e.GetLeafVariants()
-			if leafVariants.Length() > 0 {
-				highest := leafVariants.GetHighestPrecedence(false, false, false)
-				if highest != nil {
-					owner = highest.Owner()
-				}
+			// a must on a container or list concerns the content below it, a must on a leaf its value
+			owners := findingOwners(e)
+			if e.GetSchema().GetContainer() == nil {
+				owners = leafOwners(e, e.GetLeafVariants().GetRemaining())
 			}
-			resultChan <- types.NewValidationResultEntry(owner, err, types.ValidationResultEntryTypeError)
+			sendToOwners(resultChan, owners, err, types.ValidationResultEntryTypeError)
 		}
 	}
 	stats.Add(types.StatTypeMustStatement, uint32(len(mustStatements)))

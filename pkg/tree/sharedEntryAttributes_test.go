@@ -1006,9 +1006,9 @@ func Test_sharedEntryAttributes_validateMandatory(t *testing.T) {
 				return root
 			},
 			want: []*types.ValidationResultEntry{
-				types.NewValidationResultEntry("unknown", fmt.Errorf("error mandatory child [mandato] does not exist, path: /doublekey[key1=k11.1][key2=k21.2]"), types.ValidationResultEntryTypeError),
-				types.NewValidationResultEntry("unknown", fmt.Errorf("error mandatory child [autonomous-system] does not exist, path: /network-instance[name=ni1]/protocol/bgp"), types.ValidationResultEntryTypeError),
-				types.NewValidationResultEntry("unknown", fmt.Errorf("error mandatory child [router-id] does not exist, path: /network-instance[name=ni1]/protocol/bgp"), types.ValidationResultEntryTypeError),
+				types.NewValidationResultEntry(owner1, fmt.Errorf("error mandatory child [mandato] does not exist, path: /doublekey[key1=k11.1][key2=k21.2]"), types.ValidationResultEntryTypeError),
+				types.NewValidationResultEntry(owner1, fmt.Errorf("error mandatory child [autonomous-system] does not exist, path: /network-instance[name=ni1]/protocol/bgp"), types.ValidationResultEntryTypeError),
+				types.NewValidationResultEntry(owner1, fmt.Errorf("error mandatory child [router-id] does not exist, path: /network-instance[name=ni1]/protocol/bgp"), types.ValidationResultEntryTypeError),
 			},
 		},
 		{
