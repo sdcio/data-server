@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	targettypes "github.com/sdcio/data-server/pkg/datastore/target/types"
 	"github.com/sdcio/data-server/pkg/datastore/types"
 	"github.com/sdcio/data-server/pkg/tree"
 	"github.com/sdcio/data-server/pkg/tree/api"
@@ -192,8 +193,10 @@ func (d *Datastore) LoadAllButRunningIntents(ctx context.Context, root *tree.Roo
 }
 
 // lowlevelTransactionSet applies the new intents of transaction and returns the
-// classified result. A validation failure returns the FAILED result together
-// with ErrValidation.
+// classified result. A validation failure, a device rejection and a failure to
+// write the stores after the device set return the FAILED result together with
+// the causing error (ErrValidation for validation). An error without a result
+// means the transaction produced no outcome, e.g. the target is not connected.
 func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *types.Transaction, dryRun bool) (*types.TransactionResult, error) {
 	log := logger.FromContext(ctx)
 	// create a new TreeRoot
@@ -336,7 +339,11 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 	// apply the resulting config to the device
 	dataResp, err := d.applyIntent(ctx, adapter.NewEntryOutputAdapter(root.Entry))
 	if err != nil {
-		return nil, err
+		if isRequestLevelDeviceError(err) {
+			return nil, err
+		}
+		result.FailDevice(err)
+		return result, err
 	}
 	result.Warnings = append(result.Warnings, dataResp.GetWarnings()...)
 
@@ -350,6 +357,12 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 	updStrSl := treetypes.Map(updates.ToUpdateSlice(), func(u *treetypes.Update) string { return u.String() })
 	log.V(logger.VTrace).Info("generated updates", "updates", strings.Join(updStrSl, "\n"))
 	log.V(logger.VTrace).Info("generated deletes", "deletes", strings.Join(deletes.SdcpbPaths().ToXPathSlice(), "\n"))
+
+	// abort reports a failure to write the stores after the device accepted the set.
+	abort := func(err error) (*types.TransactionResult, error) {
+		result.AbortAfterDeviceSet(err)
+		return result, err
+	}
 
 	for _, intent := range transaction.GetNewIntents() {
 		log := log.WithValues("intent", intent.GetName())
@@ -369,29 +382,37 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		case errors.Is(err, ops.ErrorIntentNotPresent):
 			err = d.cacheClient.IntentDelete(ctx, intent.GetName(), intent.GetDeleteIgnoreNonExisting())
 			if err != nil {
-				log.Error(err, "failed deleting intent from store")
+				return abort(fmt.Errorf("failed deleting intent %s from the intended store for %s: %w", intent.GetName(), d.Name(), err))
 			}
 			log.V(logger.VDebug).Info("delete intent from cache")
 			continue
 		case err != nil:
-			return nil, err
+			return abort(fmt.Errorf("failed exporting intent %s for the intended store for %s: %w", intent.GetName(), d.Name(), err))
 		}
 		err = d.cacheClient.IntentModify(ctx, protoIntent)
 		if err != nil {
-			return nil, fmt.Errorf("failed updating the intended store for %s: %w", d.Name(), err)
+			return abort(fmt.Errorf("failed updating intent %s in the intended store for %s: %w", intent.GetName(), d.Name(), err))
 		}
 	}
 
 	// OPTIMISTIC WRITEBACK TO RUNNING / syncTree
 	err = d.writeBackSyncTree(ctx, updates, deletes)
 	if err != nil {
-		return nil, err
+		return abort(fmt.Errorf("failed writing back running: %w", err))
 	}
 
 	log.Info("transaction completed")
 
 	result.Succeed()
 	return result, nil
+}
+
+// isRequestLevelDeviceError reports whether a failed device set is a request-level
+// condition rather than a device rejection: the target is not connected, or
+// its datastore stayed locked by another session. Such errors answer the
+// transaction without a result.
+func isRequestLevelDeviceError(err error) bool {
+	return errors.Is(err, targettypes.ErrNotConnected) || errors.Is(err, targettypes.ErrDeviceLocked)
 }
 
 // writeBackSyncTree applies the provided changes to the syncTree and applies to the running cache intent
@@ -444,8 +465,10 @@ func (d *Datastore) writeBackSyncTree(ctx context.Context, updates api.LeafVaria
 }
 
 // TransactionSet applies transactionIntents (and replaceIntent, if set) as one
-// transaction. A validation failure answers with a FAILED result and a nil error;
-// an error means the transaction did not produce a result.
+// transaction. A failed transaction (validation, device rejection, store write
+// after the device set) answers with a FAILED result and a nil error; it is not
+// committed and awaits no confirm. An error means the transaction did not
+// produce a result.
 func (d *Datastore) TransactionSet(ctx context.Context, transactionId string, transactionIntents []*types.TransactionIntent, replaceIntent *types.TransactionIntent, transactionTimeout time.Duration, dryRun bool) (*types.TransactionResult, error) {
 	log := logger.FromContext(ctx)
 	var err error
@@ -511,9 +534,9 @@ func (d *Datastore) TransactionSet(ctx context.Context, transactionId string, tr
 	}
 
 	result, err := d.lowlevelTransactionSet(ctx, transaction, dryRun)
-	// a validation failure is reported in the result; the transaction guard is not marked successful
-	if errors.Is(err, ErrValidation) {
-		log.Error(err, "transaction validation failed", "outcome", result.String())
+	// a classified failure is reported in the result; the transaction guard is not marked successful
+	if err != nil && result != nil {
+		log.Error(err, "transaction failed", "outcome", result.String())
 		return result, nil
 	}
 	// if it is any other error, return a regular error
