@@ -47,7 +47,7 @@ func (d *Datastore) performChangedPathRevert(ctx context.Context, syncRoot *tree
 		return err
 	}
 
-	del, err := revertTree.GetDeletes(true)
+	del, err := revertTree.GetDeletes()
 	if err != nil {
 		return err
 	}
