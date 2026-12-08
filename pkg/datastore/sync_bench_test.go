@@ -557,7 +557,7 @@ func BenchmarkSyncStages(b *testing.B) {
 			finished := benchStageFinishedTree(b, ctx, tp, ds, running, deletePathRoot)
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
-				if _, err := finished.GetDeletes(true); err != nil {
+				if _, err := finished.GetDeletes(); err != nil {
 					b.Fatal(err)
 				}
 				if _, err := ops.ToProtoUpdates(ctx, finished.Entry, true); err != nil {
