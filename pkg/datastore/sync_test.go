@@ -575,7 +575,7 @@ func TestPerformRevert_SkipsSouthboundApplyWhenDatastoreLocked(t *testing.T) {
 	t.Cleanup(f.dmutex.Unlock)
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Times(0)
 
-	if err := f.ds.performRevert(context.Background(), f.revertTree); err != nil {
+	if _, err := f.ds.performRevert(context.Background(), f.revertTree); err != nil {
 		t.Fatalf("performRevert() error = %v, want nil (skip when locked)", err)
 	}
 }
@@ -589,7 +589,7 @@ func TestPerformRevert_AppliesWhenDatastoreUnlocked(t *testing.T) {
 
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
 
-	if err := f.ds.performRevert(context.Background(), f.revertTree); err != nil {
+	if _, err := f.ds.performRevert(context.Background(), f.revertTree); err != nil {
 		t.Fatalf("performRevert() error = %v, want nil", err)
 	}
 }
