@@ -320,7 +320,7 @@ func (lv *LeafVariants) GetHighestPrecedenceValue(filter HighestPrecedenceFilter
 	lv.lesMutex.RLock()
 	defer lv.lesMutex.RUnlock()
 	result := int32(math.MaxInt32)
-	coverageApplies := lv.parentEntry != nil && EntryHoldsLeafVariants(lv.parentEntry)
+	coverageApplies := lv.parentEntry != nil && lv.tc != nil && !lv.tc.DeletePathCoverage().Empty() && EntryHoldsLeafVariants(lv.parentEntry)
 
 	for _, e := range lv.les {
 		covered := coverageApplies && lv.ownerCoveredLocked(e.Owner())

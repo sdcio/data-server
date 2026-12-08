@@ -61,8 +61,9 @@ func (d *Datastore) applyIntent(ctx context.Context, source targettypes.TargetSo
 func (d *Datastore) GetIntent(ctx context.Context, intentName string) (GetIntentResponse, error) {
 	// serve running from synctree
 	if intentName == consts.RunningIntentName {
-		d.syncTreeMutex.RLock()
-		defer d.syncTreeMutex.RUnlock()
+		// FinishInsertionPhase mutates the sync tree, so concurrent DeepCopy readers must be excluded.
+		d.syncTreeMutex.Lock()
+		defer d.syncTreeMutex.Unlock()
 		err := d.syncTree.FinishInsertionPhase(ctx)
 		if err != nil {
 			return nil, err

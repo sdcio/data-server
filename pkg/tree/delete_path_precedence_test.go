@@ -1,7 +1,6 @@
 package tree
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"runtime"
@@ -20,6 +19,7 @@ import (
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 	"github.com/sdcio/sdc-protos/tree_persist"
 	"go.uber.org/mock/gomock"
+	"google.golang.org/protobuf/proto"
 )
 
 const deletePathDescXPath = "/interface[name=ethernet-1/1]/description"
@@ -295,17 +295,69 @@ func TestDeletePathCoverageIsUsedByTreeExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if treeElementContainsValue(exported.GetRoot(), []byte("owner-desc")) {
+	if treeElementContainsValue(exported.GetRoot(), "owner-desc") {
 		t.Fatal("tree export retained the same-owner value covered by a delete path")
 	}
 }
 
-func treeElementContainsValue(element *tree_persist.TreeElement, value []byte) bool {
+func TestDeletePathCoverageSurvivesChoiceCaseChange(t *testing.T) {
+	ctx := context.Background()
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	scb, err := testhelper.GetSchemaClientBound(t, mockCtrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := NewTreeRoot(ctx, NewTreeContext(scb, pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	case1 := &sdcio_schema.Device{Choices: &sdcio_schema.SdcioModel_Choices{Case1: &sdcio_schema.SdcioModel_Choices_Case1{
+		CaseElem: &sdcio_schema.SdcioModel_Choices_Case1_CaseElem{Elem: ygot.String("owner-elem")},
+	}}}
+	if _, err := testhelper.LoadYgotStructIntoTreeRoot(ctx, case1, root.Entry, "delete-owner", 50, false, testhelper.FlagsNew); err != nil {
+		t.Fatal(err)
+	}
+	root.GetTreeContext().ExplicitDeletes().Add("delete-owner", 50, sdcpb.NewPathSet().AddPath(&sdcpb.Path{
+		Elem: []*sdcpb.PathElem{sdcpb.NewPathElem("choices", nil), sdcpb.NewPathElem("case1", nil)},
+	}))
+	if err := root.FinishInsertionPhase(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	case2 := &sdcio_schema.Device{Choices: &sdcio_schema.SdcioModel_Choices{Case2: &sdcio_schema.SdcioModel_Choices_Case2{
+		Log: ygot.Bool(true),
+	}}}
+	if _, err := testhelper.LoadYgotStructIntoTreeRoot(ctx, case2, root.Entry, "other-owner", 10, false, testhelper.FlagsNew); err != nil {
+		t.Fatal(err)
+	}
+
+	for finalization := 2; finalization <= 3; finalization++ {
+		if err := root.FinishInsertionPhase(ctx); err != nil {
+			t.Fatal(err)
+		}
+		exported, err := ops.TreeExport(root.Entry, "delete-owner", 50, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if treeElementContainsValue(exported.GetRoot(), "owner-elem") {
+			t.Fatalf("finalization %d: tree export retained the same-owner value in a now-inactive case covered by a delete path", finalization)
+		}
+	}
+}
+
+// treeElementContainsValue reports whether any exported leaf variant decodes to the given string value.
+func treeElementContainsValue(element *tree_persist.TreeElement, value string) bool {
 	if element == nil {
 		return false
 	}
-	if bytes.Equal(element.GetLeafVariant(), value) {
-		return true
+	if raw := element.GetLeafVariant(); len(raw) > 0 {
+		tv := &sdcpb.TypedValue{}
+		if err := proto.Unmarshal(raw, tv); err == nil && tv.GetStringVal() == value {
+			return true
+		}
 	}
 	for _, child := range element.GetChilds() {
 		if treeElementContainsValue(child, value) {
