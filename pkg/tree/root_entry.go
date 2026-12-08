@@ -179,7 +179,7 @@ func (r *RootEntry) FinishInsertionPhase(ctx context.Context) error {
 	coverageCount := map[string]int{}
 	for oldCoverage := range r.GetTreeContext().DeletePathCoverage().Items() {
 		for path := range oldCoverage.PathItems() {
-			if entry, err := ops.NavigateSdcpbPath(ctx, r.Entry, path); err == nil {
+			if entry, err := ops.NavigateSdcpbPathStructural(ctx, r.Entry, path); err == nil {
 				entry.SetDeletePathCoverages(nil)
 			}
 		}
@@ -191,7 +191,7 @@ func (r *RootEntry) FinishInsertionPhase(ctx context.Context) error {
 	// per-leaf variants are evaluated lazily by LeafVariants.
 	for deletePathPrio := range r.GetTreeContext().ExplicitDeletes().Items() {
 		for path := range deletePathPrio.PathItems() {
-			_, err := ops.NavigateSdcpbPath(ctx, r.Entry, path)
+			_, err := ops.NavigateSdcpbPathStructural(ctx, r.Entry, path)
 			if err != nil {
 				log.Error(nil, "Applying explicit delete - path not found, skipping", "severity", "WARN", "path", path.ToXPath(false))
 				continue
@@ -203,7 +203,7 @@ func (r *RootEntry) FinishInsertionPhase(ctx context.Context) error {
 	r.GetTreeContext().SetDeletePathCoverage(coverage)
 	for deletePathPrio := range coverage.Items() {
 		for path := range deletePathPrio.PathItems() {
-			entry, err := ops.NavigateSdcpbPath(ctx, r.Entry, path)
+			entry, err := ops.NavigateSdcpbPathStructural(ctx, r.Entry, path)
 			if err != nil {
 				return err
 			}
