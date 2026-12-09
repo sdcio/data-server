@@ -60,12 +60,37 @@ func TestTransactionResultToProto(t *testing.T) {
 }
 
 func TestTranslateInternalToGrpcError(t *testing.T) {
+	statusErr := status.Error(codes.ResourceExhausted, "already a status")
 	cases := map[string]struct {
 		err      error
 		wantNil  bool
-		wantSame bool // returned unchanged (non-status passthrough)
+		wantSame bool // returned unchanged
 		wantCode codes.Code
 	}{
+		"status error -> passthrough": {
+			err:      statusErr,
+			wantSame: true,
+		},
+		"wrapped unknown datastore -> NotFound": {
+			err:      fmt.Errorf("%w %s", errUnknownDatastore, "ds"),
+			wantCode: codes.NotFound,
+		},
+		"wrapped transaction not found -> NotFound": {
+			err:      fmt.Errorf("%w: transaction id x is invalid", types.ErrTransactionNotFound),
+			wantCode: codes.NotFound,
+		},
+		"wrapped transaction not committed -> FailedPrecondition": {
+			err:      fmt.Errorf("%w: transaction x", types.ErrTransactionNotCommitted),
+			wantCode: codes.FailedPrecondition,
+		},
+		"wrapped deadline exceeded -> DeadlineExceeded": {
+			err:      fmt.Errorf("waiting: %w", context.DeadlineExceeded),
+			wantCode: codes.DeadlineExceeded,
+		},
+		"canceled -> Canceled": {
+			err:      context.Canceled,
+			wantCode: codes.Canceled,
+		},
 		"nil": {
 			err:     nil,
 			wantNil: true,
@@ -90,9 +115,9 @@ func TestTranslateInternalToGrpcError(t *testing.T) {
 			err:      fmt.Errorf("some.datastore: %w", targettypes.ErrNotConnected),
 			wantCode: codes.Unavailable,
 		},
-		"other error -> passthrough": {
+		"other error -> Internal": {
 			err:      errors.New("boom"),
-			wantSame: true,
+			wantCode: codes.Internal,
 		},
 	}
 
@@ -286,26 +311,6 @@ func TestTransactionSet_PriorityAboveUserSettableMaxFailsTheIntent(t *testing.T)
 	ts.wantFailedBeforeDatastore(t, rsp, err, map[string]string{"too-high": "priority not allowed above"}, "clean")
 }
 
-func TestTransactionSet_ReservedIntentNameFailsTheIntent(t *testing.T) {
-	for _, name := range []string{
-		consts.DefaultsIntentName,
-		consts.RevertRunningName,
-		consts.ReplaceIntentName,
-		consts.UnattributedOwnerName,
-	} {
-		t.Run(name, func(t *testing.T) {
-			ts := newTransactionServer(t)
-
-			rsp, err := ts.set(t, transactionRequest(false,
-				interfaceIntent("clean", 10),
-				interfaceIntent(name, 20),
-			))
-
-			ts.wantFailedBeforeDatastore(t, rsp, err, map[string]string{name: "reserved intent name"}, "clean")
-		})
-	}
-}
-
 func TestTransactionSet_RunningIntentIsReportedUnderTheClientName(t *testing.T) {
 	cases := map[string]*sdcpb.TransactionIntent{
 		"by name":     runningIntent(consts.RunningIntentName, 0),
@@ -358,10 +363,11 @@ func TestTransactionSet_RunningIntentIsReportedUnderTheClientName(t *testing.T) 
 
 func TestTransactionSet_RequestLevelProblemsAnswerWithAnError(t *testing.T) {
 	zero := int32(0)
-	cases := map[string]struct {
+	type requestCase struct {
 		req  func() *sdcpb.TransactionSetRequest
 		want codes.Code
-	}{
+	}
+	cases := map[string]requestCase{
 		"missing datastore name": {
 			req: func() *sdcpb.TransactionSetRequest {
 				r := transactionRequest(false, interfaceIntent("clean", 10))
@@ -410,6 +416,20 @@ func TestTransactionSet_RequestLevelProblemsAnswerWithAnError(t *testing.T) {
 			},
 			want: codes.NotFound,
 		},
+	}
+	for _, name := range reservedIntentNames {
+		cases["reserved intent name "+name] = requestCase{
+			req: func() *sdcpb.TransactionSetRequest {
+				return transactionRequest(false, interfaceIntent("clean", 10), interfaceIntent(name, 20))
+			},
+			want: codes.InvalidArgument,
+		}
+	}
+	cases["reserved name on the running intent"] = requestCase{
+		req: func() *sdcpb.TransactionSetRequest {
+			return transactionRequest(false, runningIntent(consts.RevertRunningName, consts.RunningValuesPrio))
+		},
+		want: codes.InvalidArgument,
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

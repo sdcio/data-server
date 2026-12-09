@@ -28,6 +28,7 @@ import (
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // outcomeFixture is a Datastore with an empty Running, the given intents in the
@@ -573,6 +574,7 @@ func TestTransactionSet_RunningWritebackFailureAbortsEveryIntent(t *testing.T) {
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "deleted", true).Return(nil).Times(1)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
 	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(errors.New("disk full")).Times(1)
+	before := f.syncTreeRunning(t)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), nil, time.Minute, false)
 	if err != nil {
@@ -580,6 +582,30 @@ func TestTransactionSet_RunningWritebackFailureAbortsEveryIntent(t *testing.T) {
 	}
 
 	assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusAborted, "disk full", "updated", "deleted", "orphaned")
+	f.assertSyncTreeRunning(t, before)
+}
+
+// syncTreeRunning exports the running content of the syncTree; nil if it has none.
+func (f *outcomeFixture) syncTreeRunning(t *testing.T) *tree_persist.Intent {
+	t.Helper()
+	f.ds.syncTreeMutex.RLock()
+	defer f.ds.syncTreeMutex.RUnlock()
+	running, err := ops.TreeExport(f.ds.syncTree.Entry, consts.RunningIntentName, consts.RunningValuesPrio, false)
+	if errors.Is(err, ops.ErrorIntentNotPresent) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return running
+}
+
+// assertSyncTreeRunning checks that the running content of the syncTree equals want.
+func (f *outcomeFixture) assertSyncTreeRunning(t *testing.T, want *tree_persist.Intent) {
+	t.Helper()
+	if got := f.syncTreeRunning(t); !proto.Equal(got, want) {
+		t.Errorf("syncTree running changed by a failed writeback:\ngot  %v\nwant %v", got, want)
+	}
 }
 
 func TestTransactionSet_RequestLevelFailuresAnswerWithAnErrorAndNoResult(t *testing.T) {
@@ -730,6 +756,7 @@ func TestTransactionSet_ReplaceRunningWritebackFailureAbortsEveryIntent(t *testi
 	f := newOutcomeFixture(t, deletedAndOrphaned...)
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
 	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(errors.New("disk full")).Times(1)
+	before := f.syncTreeRunning(t)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), f.replace(t, replacedDoc), time.Minute, false)
 	if err != nil {
@@ -737,6 +764,7 @@ func TestTransactionSet_ReplaceRunningWritebackFailureAbortsEveryIntent(t *testi
 	}
 
 	assertAllWithStatus(t, f, rsp, types.TransactionIntentStatusAborted, "disk full", "updated", "deleted", "orphaned", consts.ReplaceIntentName)
+	f.assertSyncTreeRunning(t, before)
 }
 
 func TestTransactionSet_ReplaceRequestLevelDeviceErrorAnswersWithAnError(t *testing.T) {
