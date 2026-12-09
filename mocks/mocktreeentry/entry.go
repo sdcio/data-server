@@ -214,20 +214,6 @@ func (mr *MockEntryMockRecorder) GetChildMap() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetChildMap", reflect.TypeOf((*MockEntry)(nil).GetChildMap))
 }
 
-// GetChilds mocks base method.
-func (m *MockEntry) GetChilds(arg0 types.DescendMethod) api.EntryMap {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetChilds", arg0)
-	ret0, _ := ret[0].(api.EntryMap)
-	return ret0
-}
-
-// GetChilds indicates an expected call of GetChilds.
-func (mr *MockEntryMockRecorder) GetChilds(arg0 any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetChilds", reflect.TypeOf((*MockEntry)(nil).GetChilds), arg0)
-}
-
 // SnapshotChilds mocks base method.
 func (m *MockEntry) SnapshotChilds(arg0 types.DescendMethod) []api.Entry {
 	m.ctrl.T.Helper()

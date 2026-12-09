@@ -418,8 +418,8 @@ func Test_sharedEntryAttributes_GetListChilds(t *testing.T) {
 			for _, elem := range got {
 				elemNames = append(elemNames, elem.PathName())
 				elemChilds[elem.PathName()] = []string{}
-				for k := range elem.GetChilds(types.DescendMethodAll) {
-					elemChilds[elem.PathName()] = append(elemChilds[elem.PathName()], k)
+				for _, c := range elem.SnapshotChilds(types.DescendMethodAll) {
+					elemChilds[elem.PathName()] = append(elemChilds[elem.PathName()], c.PathName())
 				}
 			}
 			slices.Sort(elemNames)

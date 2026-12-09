@@ -465,13 +465,13 @@ func (s *sharedEntryAttributes) ChoicesResolvers() api.ChoiceResolvers {
 }
 
 func (s *sharedEntryAttributes) DeleteCanDeleteChilds(keepDefault bool) {
-	// Copy first. DeleteChild takes the write lock, so this loop must not
-	// run while the child map's read lock is held.
-	for childname, child := range s.childs.GetAll() {
+	var prune []string
+	for _, child := range s.childs.Snapshot(nil) {
 		if child.CanDeleteBranch(keepDefault) {
-			s.childs.DeleteChild(childname)
+			prune = append(prune, child.PathName())
 		}
 	}
+	s.childs.DeleteChilds(prune)
 }
 
 // initChoiceCasesResolvers Choices and their cases are defined in the schema.
@@ -616,31 +616,6 @@ func (s *sharedEntryAttributes) SnapshotChilds(d types.DescendMethod) []api.Entr
 		return nil
 	}
 	return s.childs.Snapshot(skip)
-}
-
-func (s *sharedEntryAttributes) GetChilds(d types.DescendMethod) api.EntryMap {
-	skip, ok := s.childSkip(d)
-	if !ok {
-		return nil
-	}
-	// if there are no items that should be skipped, take a shortcut
-	// and simply return all childs straight away
-	if len(skip) == 0 {
-		return s.childs.GetAll()
-	}
-	all := s.childs.GetAll()
-	if len(all) == 0 {
-		return all
-	}
-	result := make(map[string]api.Entry, len(all))
-	// optimization option: sort the slices and forward in parallel, lifts extra burden that the contains call holds.
-	for childName, child := range all {
-		if slices.Contains(skip, childName) {
-			continue
-		}
-		result[childName] = child
-	}
-	return result
 }
 
 // StringIndent returns the sharedEntryAttributes in its string representation

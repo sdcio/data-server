@@ -1,7 +1,6 @@
 package api
 
 import (
-	"maps"
 	"slices"
 	"sort"
 	"sync"
@@ -115,20 +114,6 @@ func (c *ChildMap) Snapshot(skip []string) []Entry {
 	if len(result) == 0 {
 		return nil
 	}
-	return result
-}
-
-// GetAll returns a copy of the map of all entries in the child map.
-// An entry with no children returns nil without allocating.
-func (c *ChildMap) GetAll() map[string]Entry {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if len(c.c) == 0 {
-		return nil
-	}
-
-	result := make(map[string]Entry, len(c.c))
-	maps.Copy(result, c.c)
 	return result
 }
 

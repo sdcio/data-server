@@ -67,18 +67,20 @@ func deleteBranchInternal(ctx context.Context, e api.Entry, owner string) error 
 	// delete possibly existing leafvariants for the owner
 	e.GetLeafVariants().DeleteByOwner(owner)
 
-	// Copy first. DeleteChild takes the write lock, so this loop must not
-	// run while the child map's read lock is held.
-	for childName, child := range e.GetChildMap().GetAll() {
+	// Snapshot first: the walk recurses and the deletes need the write lock.
+	// Prunable children are removed in one batch, also on the error path.
+	var prune []string
+	defer func() { e.GetChildMap().DeleteChilds(prune) }()
+	for _, child := range e.GetChildMap().Snapshot(nil) {
 		if child == nil {
-			return fmt.Errorf("%w: child %q in map is nil under %s", ErrDeleteBranchNilEntry, childName, e.SdcpbPath().ToXPath(false))
+			return fmt.Errorf("%w: nil child in map under %s", ErrDeleteBranchNilEntry, e.SdcpbPath().ToXPath(false))
 		}
 		err := DeleteBranch(ctx, child, nil, owner)
 		if err != nil {
 			return err
 		}
 		if child.CanDeleteBranch(false) {
-			e.GetChildMap().DeleteChild(childName)
+			prune = append(prune, child.PathName())
 		}
 	}
 	return nil
