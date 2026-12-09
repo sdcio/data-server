@@ -29,7 +29,7 @@ func getAggregatedDeletes(e api.Entry, deletes []types.DeleteEntry) ([]types.Del
 	if len(keys) > 0 && level == len(keys) && e.ShouldDelete() {
 		return append(deletes, e), nil
 	}
-	for _, c := range e.GetChildMap().GetAll() {
+	for _, c := range e.SnapshotChilds(types.DescendMethodAll) {
 		deletes, err = getDeletesInternal(c, deletes)
 		if err != nil {
 			return nil, err
@@ -49,7 +49,7 @@ func getRegularDeletes(e api.Entry, deletes types.DeleteEntriesList) (types.Dele
 		deletes = append(deletes, types.NewDeleteEntryImpl(e.SdcpbPath().CopyPathAddElem(sdcpb.NewPathElem(elem, nil))))
 	}
 
-	for _, c := range e.GetChildMap().GetAll() {
+	for _, c := range e.SnapshotChilds(types.DescendMethodAll) {
 		deletes, err = getDeletesInternal(c, deletes)
 		if err != nil {
 			return nil, err

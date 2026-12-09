@@ -3,6 +3,7 @@ package tree
 import (
 	"context"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/openconfig/ygot/ygot"
@@ -76,30 +77,22 @@ func TestGetChildHonoursChoiceSkipList(t *testing.T) {
 		t.Fatal("case2 missing from all children")
 	}
 
-	active := choices.GetChilds(types.DescendMethodActiveChilds)
-	all := choices.GetChilds(types.DescendMethodAll)
-	if _, ok := all["case1"]; !ok {
-		t.Fatal("GetChilds(All) missing case1")
-	}
-	if _, ok := all["case2"]; !ok {
-		t.Fatal("GetChilds(All) missing case2")
-	}
-
 	_, case1Active := choices.GetChild("case1", types.DescendMethodActiveChilds)
 	_, case2Active := choices.GetChild("case2", types.DescendMethodActiveChilds)
-	_, case1InMap := active["case1"]
-	_, case2InMap := active["case2"]
-	if case1Active != case1InMap {
-		t.Fatalf("GetChild(case1, ActiveChilds)=%v, GetChilds map has case1=%v", case1Active, case1InMap)
-	}
-	if case2Active != case2InMap {
-		t.Fatalf("GetChild(case2, ActiveChilds)=%v, GetChilds map has case2=%v", case2Active, case2InMap)
-	}
 	if !case1Active {
 		t.Fatal("higher-priority case1 should be active")
 	}
 	if case2Active {
 		t.Fatal("lower-priority case2 should be skipped by the choice skip list")
+	}
+
+	activeNames := childNames(choices.SnapshotChilds(types.DescendMethodActiveChilds))
+	allNames := childNames(choices.SnapshotChilds(types.DescendMethodAll))
+	if !slices.Contains(allNames, "case1") || !slices.Contains(allNames, "case2") {
+		t.Fatalf("SnapshotChilds(All) = %v, want case1 and case2", allNames)
+	}
+	if !slices.Contains(activeNames, "case1") || slices.Contains(activeNames, "case2") {
+		t.Fatalf("SnapshotChilds(ActiveChilds) = %v, want case1 only", activeNames)
 	}
 }
 
@@ -134,12 +127,12 @@ func TestLeafGetChildsDoesNotAllocate(t *testing.T) {
 	}
 
 	allocs := testing.AllocsPerRun(1000, func() {
-		got := leaf.GetChilds(types.DescendMethodAll)
+		got := leaf.SnapshotChilds(types.DescendMethodAll)
 		if len(got) != 0 {
-			t.Fatalf("leaf GetChilds len = %d, want 0", len(got))
+			t.Fatalf("leaf SnapshotChilds len = %d, want 0", len(got))
 		}
 	})
 	if allocs != 0 {
-		t.Fatalf("leaf GetChilds allocated %.2f times per run, want 0", allocs)
+		t.Fatalf("leaf SnapshotChilds allocated %.2f times per run, want 0", allocs)
 	}
 }
