@@ -11,6 +11,10 @@ import (
 
 var (
 	ErrTransactionOngoing error = errors.New("transaction ongoing")
+	// ErrTransactionNotFound means no transaction with the given id is registered.
+	ErrTransactionNotFound = errors.New("transaction not found")
+	// ErrTransactionNotCommitted means the transaction is registered but its set has not committed yet.
+	ErrTransactionNotCommitted = errors.New("transaction not committed")
 )
 
 // TransactionManager tracks the single registered Transaction and arbitrates
@@ -141,10 +145,10 @@ func (t *TransactionManager) Cancel(ctx context.Context, id string) error {
 // getTransaction returns the registered transaction if its id matches. The caller holds tmMutex.
 func (t *TransactionManager) getTransaction(id string) (*Transaction, error) {
 	if t.transaction == nil {
-		return nil, fmt.Errorf("no active transaction")
+		return nil, fmt.Errorf("%w: no active transaction", ErrTransactionNotFound)
 	}
 	if t.transaction.transactionId != id {
-		return nil, fmt.Errorf("transaction id %s is invalid", id)
+		return nil, fmt.Errorf("%w: transaction id %s is invalid", ErrTransactionNotFound, id)
 	}
 	return t.transaction, nil
 }
