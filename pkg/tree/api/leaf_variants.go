@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"iter"
-	"math"
 	"sync"
 
 	treeconsts "github.com/sdcio/data-server/pkg/tree/consts"
@@ -250,13 +249,15 @@ func (lv *LeafVariants) RemainsToExist() bool {
 	return defaultOrRunningExists
 }
 
-func (lv *LeafVariants) GetHighestPrecedenceValue(filter HighestPrecedenceFilter) int32 {
+// GetHighestPrecedenceValue returns the Precedence of the winning non-default
+// LeafEntry accepted by filter, or types.LowestPrecedence if there is none.
+func (lv *LeafVariants) GetHighestPrecedenceValue(filter HighestPrecedenceFilter) types.Precedence {
 	lv.lesMutex.RLock()
 	defer lv.lesMutex.RUnlock()
-	result := int32(math.MaxInt32)
+	result := types.LowestPrecedence
 	for _, e := range lv.les {
-		if filter(e) && e.Owner() != treeconsts.DefaultsIntentName && e.Priority() < result {
-			result = e.Priority()
+		if filter(e) && e.Owner() != treeconsts.DefaultsIntentName && e.Precedence().Wins(result) {
+			result = e.Precedence()
 		}
 	}
 	return result
@@ -332,14 +333,13 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 			continue
 		}
 		// on a result != nil that is then not marked for deletion
-		// start comparing priorities and choose the one with the
-		// higher prio (lower number)
-		if highest.Priority() > e.Priority() {
+		// start comparing precedence and choose the winning one
+		if e.Precedence().Wins(highest.Precedence()) {
 			secondHighest = highest
 			highest = e
 		} else {
-			// check if the update is at least higher prio (lower number) then the secondHighest
-			if secondHighest == nil || secondHighest.Priority() > e.Priority() && !e.GetDeleteFlag() {
+			// check if the update at least wins over the secondHighest
+			if secondHighest == nil || e.Precedence().Wins(secondHighest.Precedence()) && !e.GetDeleteFlag() {
 				secondHighest = e
 			}
 		}
@@ -490,15 +490,13 @@ func (lv *LeafVariants) GetDeviations(ctx context.Context, ch chan<- *types.Devi
 			highest = le
 			continue
 		}
-		// if precedence of actual (le) is higher then highest
-		// replace highest with it
-		if le.Priority() < highest.Priority() {
+		// if actual (le) wins over highest, replace highest with it
+		if le.Precedence().Wins(highest.Precedence()) {
 			de := types.NewDeviationEntry(highest.Owner(), types.DeviationReasonOverruled, sdcpbPath).SetExpectedValue(highest.Value())
 			overruled = append(overruled, de)
 			highest = le
-		}
-		// if precedence of actual (le) is lower then le needs to be added to overruled
-		if le.Priority() >= highest.Priority() {
+		} else {
+			// otherwise le is overruled
 			de := types.NewDeviationEntry(le.Owner(), types.DeviationReasonOverruled, sdcpbPath).SetExpectedValue(le.Value())
 			overruled = append(overruled, de)
 		}
