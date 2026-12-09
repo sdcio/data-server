@@ -50,8 +50,8 @@ func (l *LeafEntry) GetEntry() Entry {
 func (l *LeafEntry) MarkUpdate(u *types.Update) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.Update != nil && l.Update.Timestamp() < u.Timestamp() {
-		u.SetTimestamp(l.Update.Timestamp())
+	if l.Update != nil && l.Timestamp() < u.Timestamp() {
+		u.SetTimestamp(l.Timestamp())
 	}
 	// set the new value
 	l.Update = u
