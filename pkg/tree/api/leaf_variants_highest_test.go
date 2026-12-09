@@ -9,8 +9,11 @@ import (
 )
 
 func TestLeafVariants_GetHighestPrecedence_OrphanDelete(t *testing.T) {
+	val := func(v uint64) *sdcpb.TypedValue {
+		return &sdcpb.TypedValue{Value: &sdcpb.TypedValue_UintVal{UintVal: v}}
+	}
 	intent := func(owner string, prio int32, flags *types.UpdateInsertFlags) *LeafEntry {
-		return NewLeafEntry(types.NewUpdate(&mockUpdateParent{}, &sdcpb.TypedValue{}, prio, owner, 0), flags, nil)
+		return NewLeafEntry(types.NewUpdate(&mockUpdateParent{}, val(2), prio, owner, 0), flags, nil)
 	}
 	orphan := func(owner string, prio int32) *LeafEntry {
 		return intent(owner, prio, types.NewUpdateInsertFlags().SetDeleteOnlyUpdatedFlag())
@@ -18,8 +21,9 @@ func TestLeafVariants_GetHighestPrecedence_OrphanDelete(t *testing.T) {
 	def := func() *LeafEntry {
 		return intent(DefaultsIntentName, DefaultValuesPrio, types.NewUpdateInsertFlags())
 	}
+	// running holds a deleted intent's value, so it differs from the remaining intents
 	running := func() *LeafEntry {
-		return intent(RunningIntentName, RunningValuesPrio, types.NewUpdateInsertFlags())
+		return NewLeafEntry(types.NewUpdate(&mockUpdateParent{}, val(1), RunningValuesPrio, RunningIntentName, 0), types.NewUpdateInsertFlags(), nil)
 	}
 
 	tests := []struct {

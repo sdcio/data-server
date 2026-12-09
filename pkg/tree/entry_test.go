@@ -22,6 +22,7 @@ import (
 	"github.com/sdcio/data-server/pkg/tree/processors"
 	"github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils/testhelper"
+	sdcio_schema "github.com/sdcio/data-server/tests/sdcioygot"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 	"go.uber.org/mock/gomock"
 )
@@ -1438,6 +1439,95 @@ func TestLeafVariants_GetHighesPrio(t *testing.T) {
 			}
 		},
 	)
+}
+
+// Test_DeletedVariantsAboveRemaining checks that deleting two intents that outrank a
+// remaining intent on the same leaf sends the remaining intent's value southbound.
+func Test_DeletedVariantsAboveRemaining(t *testing.T) {
+	type intent struct {
+		owner string
+		prio  int32
+		value uint32
+	}
+	running := intent{RunningIntentName, RunningValuesPrio, 1}
+	intentA := intent{"A", 10, 1}
+	intentB := intent{"B", 20, 2}
+	intentC := intent{"C", 30, 3}
+
+	orders := [][]intent{
+		{running, intentC, intentB, intentA},
+		{running, intentA, intentB, intentC},
+		{running, intentB, intentA, intentC},
+		{intentC, intentB, intentA, running},
+	}
+
+	path := &sdcpb.Path{Elem: []*sdcpb.PathElem{sdcpb.NewPathElem("rangetestunsigned", nil)}, IsRootBased: true}
+
+	for _, order := range orders {
+		owners := make([]string, 0, len(order))
+		for _, i := range order {
+			owners = append(owners, i.owner)
+		}
+		t.Run(strings.Join(owners, ","), func(t *testing.T) {
+			ctx := context.TODO()
+			mockCtrl := gomock.NewController(t)
+			defer mockCtrl.Finish()
+
+			scb, err := testhelper.GetSchemaClientBound(t, mockCtrl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc := NewTreeContext(scb, pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)))
+			root, err := NewTreeRoot(ctx, tc)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, i := range order {
+				d := &sdcio_schema.Device{Rangetestunsigned: ygot.Uint32(i.value)}
+				if _, err := testhelper.LoadYgotStructIntoTreeRoot(ctx, d, root.Entry, i.owner, i.prio, false, testhelper.FlagsExisting); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for _, owner := range []string{intentA.owner, intentB.owner} {
+				marker := processors.NewOwnerDeleteMarker(&processors.OwnerDeleteMarkerProcessorParams{Owner: owner})
+				if err := marker.Run(root.Entry, tc.poolFactory); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := root.FinishInsertionPhase(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			want := []*types.PathAndUpdate{
+				types.NewPathAndUpdate(path, types.NewUpdate(nil, &sdcpb.TypedValue{Value: &sdcpb.TypedValue_UintVal{UintVal: 3}}, intentC.prio, intentC.owner, 0)),
+			}
+			if diff := testhelper.DiffUpdates(want, root.GetHighestPrecedence(true).ToUpdateSlice()); diff != "" {
+				t.Errorf("root.GetHighestPrecedence(true) mismatch (-want +got):\n%s", diff)
+			}
+
+			deletes, err := root.GetDeletes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(deletes) != 0 {
+				t.Errorf("root.GetDeletes() = %v, want none", deletes)
+			}
+
+			j, err := ops.ToJson(ctx, root.Entry, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			jb, err := json.Marshal(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := string(jb), `{"rangetestunsigned":3}`; got != want {
+				t.Errorf("ops.ToJson(onlyNewOrUpdated) = %s, want %s", got, want)
+			}
+		})
+	}
 }
 
 func expectNil(t *testing.T, a any, name string) {
