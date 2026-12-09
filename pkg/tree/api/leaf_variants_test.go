@@ -1,8 +1,11 @@
 package api
 
 import (
+	"strings"
 	"testing"
 
+	schemaClient "github.com/sdcio/data-server/pkg/datastore/clients/schema"
+	"github.com/sdcio/data-server/pkg/pool"
 	. "github.com/sdcio/data-server/pkg/tree/consts"
 	"github.com/sdcio/data-server/pkg/tree/types"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
@@ -517,5 +520,168 @@ func TestLeafVariants_canDelete(t *testing.T) {
 				t.Errorf("LeafVariants.canDelete() = %v, want %v", got, tt.expected)
 			}
 		})
+	}
+}
+
+type fakeTreeContext struct {
+	nonRevertive NonRevertiveInfos
+}
+
+func (f *fakeTreeContext) PoolFactory() pool.VirtualPoolFactory         { return nil }
+func (f *fakeTreeContext) SchemaClient() schemaClient.SchemaClientBound { return nil }
+func (f *fakeTreeContext) DeepCopy() TreeContext                        { return f }
+func (f *fakeTreeContext) ExplicitDeletes() *DeletePathSet              { return nil }
+func (f *fakeTreeContext) NonRevertiveInfo() NonRevertiveInfos          { return f.nonRevertive }
+
+type testVariant struct {
+	owner string
+	prio  int32
+	value uint64
+	flags func() *types.UpdateInsertFlags
+}
+
+func plainFlags() *types.UpdateInsertFlags { return types.NewUpdateInsertFlags() }
+func deleteFlags() *types.UpdateInsertFlags {
+	return types.NewUpdateInsertFlags().SetDeleteFlag()
+}
+func orphanDeleteFlags() *types.UpdateInsertFlags {
+	return types.NewUpdateInsertFlags().SetDeleteOnlyUpdatedFlag()
+}
+
+func permutations(vs []testVariant) [][]testVariant {
+	if len(vs) <= 1 {
+		return [][]testVariant{vs}
+	}
+	var result [][]testVariant
+	for i := range vs {
+		rest := make([]testVariant, 0, len(vs)-1)
+		rest = append(rest, vs[:i]...)
+		rest = append(rest, vs[i+1:]...)
+		for _, p := range permutations(rest) {
+			result = append(result, append([]testVariant{vs[i]}, p...))
+		}
+	}
+	return result
+}
+
+func TestLeafVariants_GetHighestPrecedence_onlyNewOrUpdated(t *testing.T) {
+	running := testVariant{RunningIntentName, RunningValuesPrio, 1, plainFlags}
+
+	tests := []struct {
+		name         string
+		variants     []testVariant
+		nonRevertive []string
+		wantOwner    string
+		wantValue    uint64
+	}{
+		{
+			name: "two deleted variants above the remaining one",
+			variants: []testVariant{
+				running,
+				{"A", 10, 1, deleteFlags},
+				{"B", 20, 2, deleteFlags},
+				{"C", 30, 3, plainFlags},
+			},
+			wantOwner: "C",
+			wantValue: 3,
+		},
+		{
+			name: "deleted variants above the remaining one without running",
+			variants: []testVariant{
+				{"A", 10, 1, deleteFlags},
+				{"B", 20, 2, deleteFlags},
+				{"C", 30, 3, plainFlags},
+			},
+			wantOwner: "C",
+			wantValue: 3,
+		},
+		{
+			name: "non-revertive remaining variant replaces deleted ones",
+			variants: []testVariant{
+				running,
+				{"A", 10, 1, deleteFlags},
+				{"B", 20, 2, deleteFlags},
+				{"C", 30, 3, plainFlags},
+			},
+			nonRevertive: []string{"C"},
+			wantOwner:    "C",
+			wantValue:    3,
+		},
+		{
+			name: "unchanged non-revertive winner differing from running",
+			variants: []testVariant{
+				running,
+				{"C", 30, 3, plainFlags},
+			},
+			nonRevertive: []string{"C"},
+		},
+		{
+			name: "orphan-deleted variant above the remaining one",
+			variants: []testVariant{
+				running,
+				{"A", 10, 1, orphanDeleteFlags},
+				{"B", 20, 2, deleteFlags},
+				{"C", 30, 3, plainFlags},
+			},
+			wantOwner: "C",
+			wantValue: 3,
+		},
+		{
+			name: "orphan-deleted variant with only running left",
+			variants: []testVariant{
+				running,
+				{"A", 10, 1, orphanDeleteFlags},
+			},
+		},
+		{
+			name: "orphan-deleted variant without running",
+			variants: []testVariant{
+				{"A", 10, 1, orphanDeleteFlags},
+			},
+		},
+		{
+			name: "remaining variant equal to running",
+			variants: []testVariant{
+				running,
+				{"A", 10, 2, deleteFlags},
+				{"B", 20, 2, deleteFlags},
+				{"C", 30, 1, plainFlags},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		for _, order := range permutations(tt.variants) {
+			owners := make([]string, 0, len(order))
+			for _, v := range order {
+				owners = append(owners, v.owner)
+			}
+			t.Run(tt.name+"/"+strings.Join(owners, ","), func(t *testing.T) {
+				tc := &fakeTreeContext{nonRevertive: NewNonRevertiveInfos()}
+				for _, owner := range tt.nonRevertive {
+					tc.nonRevertive.Add(owner, true)
+				}
+				lv := NewLeafVariants(tc, nil)
+				for _, v := range order {
+					value := &sdcpb.TypedValue{Value: &sdcpb.TypedValue_UintVal{UintVal: v.value}}
+					lv.Add(NewLeafEntry(types.NewUpdate(&mockUpdateParent{}, value, v.prio, v.owner, 0), v.flags(), nil))
+				}
+
+				got := lv.GetHighestPrecedence(true, false, false)
+
+				if tt.wantOwner == "" {
+					if got != nil {
+						t.Fatalf("GetHighestPrecedence(true) = %s, want nil", got.Owner())
+					}
+					return
+				}
+				if got == nil {
+					t.Fatalf("GetHighestPrecedence(true) = nil, want %s", tt.wantOwner)
+				}
+				if got.Owner() != tt.wantOwner || got.Value().GetUintVal() != tt.wantValue {
+					t.Errorf("GetHighestPrecedence(true) = %s/%d, want %s/%d", got.Owner(), got.Value().GetUintVal(), tt.wantOwner, tt.wantValue)
+				}
+			})
+		}
 	}
 }
