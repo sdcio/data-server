@@ -68,6 +68,21 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 		importChanged = importStats.Changed()
 	}
 
+	// Collect the revert scopes of the touched entries and snapshot them before the processors below run:
+	// they remove the entries marked as deleted and reset the flags, hence destroy this information.
+	scopes := ops.CollectRunningSyncRevertScopes(d.syncTree.Entry)
+	// A sync that touched nothing but follows an unfinished revert retries the scopes of that revert.
+	if ops.PathSetIsEmpty(scopes) {
+		scopes = d.driftRevert.Pending()
+	}
+	var revertSnapshot *tree.RootEntry
+	if !ops.PathSetIsEmpty(scopes) && !ops.ScopesCoverTree(scopes) {
+		snap, snapErr := buildPartialRevertTree(ctx, d.syncTree, scopes.ToPathSlice())
+		if snapErr == nil {
+			revertSnapshot = snap
+		}
+	}
+
 	// run remove deleted processor to clean up entries marked as deleted by owner
 	rdp := processors.NewRemoveDeletedProcessor(&processors.RemoveDeletedProcessorParams{Owner: consts.RunningIntentName})
 	err := rdp.Run(d.syncTree.Entry, d.taskPool)
@@ -91,7 +106,7 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 			continue
 		}
 		
-		if err := ops.DeleteBranch(ctx, p, &sdcpb.Path{Elem: []*sdcpb.PathElem{sdcpb.NewPathElem(e.PathName(), nil)}}, consts.RunningIntentName); err != nil {
+		if err := ops.DeleteBranchEntry(ctx, e, consts.RunningIntentName); err != nil {
 			return err
 		}
 		emptiedBranches++
@@ -128,7 +143,7 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 		rdp.GetDeleteStatsCount() > 0 ||
 		emptiedBranches > 0 ||
 		rfp.GetAdjustedFlagsCount() > 0
-	needDriftRevert := runningChanged || d.outstandingDriftRevert.Load()
+	needDriftRevert := runningChanged || d.driftRevert.Outstanding()
 
 	if !needDriftRevert {
 		return nil
@@ -139,23 +154,17 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 	releaseWriteLock()
 
 	d.syncTreeMutex.RLock()
-	syncTreeCopy, err := d.syncTree.DeepCopy(ctx)
-	d.syncTreeMutex.RUnlock()
-	if err != nil {
-		d.outstandingDriftRevert.Store(true)
-		return err
-	}
-
 	// TODO: this should probably be executed in a separate goroutine
-	_, revertErr := d.performRevert(ctx, syncTreeCopy)
-	// outstandingDriftRevert: set on any incomplete revert (prep or target apply) so the
+	err = d.performChangedPathRevert(ctx, d.syncTree, scopes, revertSnapshot)
+	d.syncTreeMutex.RUnlock()
+	// driftRevert outstanding marker: set on any incomplete revert (prep or target apply) so the
 	// next steady sync still enters drift revert when Running no longer changes; cleared only
 	// after revert succeeds or we determine no target apply is needed.
-	if revertErr != nil {
-		d.outstandingDriftRevert.Store(true)
-		return revertErr
+	if err != nil {
+		d.driftRevert.Fail()
+		return err
 	}
-	d.outstandingDriftRevert.Store(false)
+	d.driftRevert.Done()
 	return nil
 
 }
