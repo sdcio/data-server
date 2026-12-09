@@ -16,7 +16,9 @@ package netconf
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,10 +37,26 @@ import (
 )
 
 type ncTarget struct {
-	name   string
-	driver Driver
+	name string
 
-	m *sync.Mutex
+	// dm guards driver, reconnecting, and nextCapsReconnect. driver is nil while disconnected.
+	dm                sync.RWMutex
+	driver            Driver
+	reconnecting      bool
+	nextCapsReconnect time.Time
+
+	// capsReconnectCooldown overrides defaultCapabilitiesReconnectCooldown when positive.
+	capsReconnectCooldown time.Duration
+
+	// lockRetry bounds the wait for a candidate lock held by another entity;
+	// the zero value uses types.DefaultLockRetry.
+	lockRetry types.LockRetryPolicy
+
+	// lifeCtx outlives individual requests and is cancelled by Close; it
+	// bounds the background reconnect loop. A nil lifeCtx means no bound.
+	lifeCtx   context.Context
+	lifeStop  context.CancelFunc
+	newDriver func(*config.SBI) (Driver, error)
 
 	syncs            map[string]NetconfSync
 	schemaClient     schemaClient.SchemaClientBound
@@ -47,23 +65,52 @@ type ncTarget struct {
 	runningStore     types.RunningStore
 }
 
-func NewNCTarget(_ context.Context, name string, cfg *config.SBI, runningStore types.RunningStore, schemaClient schemaClient.SchemaClientBound) (*ncTarget, error) {
+// NewNCTarget creates a NETCONF target whose background reconnect loop is
+// bound to ctx and to Close, whichever ends first. A nil ctx means the loop
+// lives until Close.
+func NewNCTarget(ctx context.Context, name string, cfg *config.SBI, runningStore types.RunningStore, schemaClient schemaClient.SchemaClientBound) (*ncTarget, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lifeCtx, lifeStop := context.WithCancel(ctx)
 	t := &ncTarget{
 		name:             name,
-		m:                new(sync.Mutex),
+		lifeCtx:          lifeCtx,
+		lifeStop:         lifeStop,
+		newDriver:        newScrapligoDriver,
 		schemaClient:     schemaClient,
 		sbiConfig:        cfg,
 		xml2sdcpbAdapter: NewXML2sdcpbConfigAdapter(schemaClient),
 		syncs:            map[string]NetconfSync{},
 		runningStore:     runningStore,
 	}
-	var err error
 	// create a new NETCONF driver
-	t.driver, err = scrapligo.NewScrapligoNetconfTarget(cfg)
+	d, err := t.newDriver(cfg)
 	if err != nil {
+		lifeStop()
 		return t, err
 	}
+	t.driver = d
 	return t, nil
+}
+
+func newScrapligoDriver(cfg *config.SBI) (Driver, error) {
+	d, err := scrapligo.NewScrapligoNetconfTarget(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// getDriver returns the current driver, or an ErrNotConnected error while
+// a reconnect is pending.
+func (t *ncTarget) getDriver() (Driver, error) {
+	t.dm.RLock()
+	defer t.dm.RUnlock()
+	if t.driver == nil {
+		return nil, fmt.Errorf("%s: %w", t.name, types.ErrNotConnected)
+	}
+	return t.driver, nil
 }
 
 func (t *ncTarget) AddSyncs(ctx context.Context, sps ...*config.SyncProtocol) error {
@@ -126,11 +173,16 @@ func (t *ncTarget) internalGet(ctx context.Context, req *sdcpb.GetDataRequest) (
 
 	log.V(logf.VDebug).Info("netconf get", "filter", filterDoc, "source", source)
 
-	// execute the GetConfig rpc
-	ncResponse, err := t.driver.GetConfig(source, filterDoc)
+	drv, err := t.getDriver()
 	if err != nil {
-		if isTransportError(err) {
-			return nil, t.handleTransportError(ctx, err)
+		return nil, err
+	}
+
+	// execute the GetConfig rpc
+	ncResponse, err := drv.GetConfig(source, filterDoc)
+	if err != nil {
+		if sessErr, ok := t.handleSessionError(ctx, drv, err); ok {
+			return nil, sessErr
 		}
 		return nil, err
 	}
@@ -165,7 +217,7 @@ func (t *ncTarget) Set(ctx context.Context, source types.TargetSource) (*sdcpb.S
 	}
 
 	switch t.sbiConfig.NetconfOptions.CommitDatastore {
-	case "running", "candidate":
+	case config.NCCommitDatastoreRunning, config.NCCommitDatastoreCandidate:
 		return t.setToDevice(ctx, t.sbiConfig.NetconfOptions.CommitDatastore, source)
 	}
 	// should not get here if the config validation happened.
@@ -174,67 +226,235 @@ func (t *ncTarget) Set(ctx context.Context, source types.TargetSource) (*sdcpb.S
 
 func (t *ncTarget) Status() *types.TargetStatus {
 	result := types.NewTargetStatus(sdcpb.TargetStatus_NOT_CONNECTED)
-	if t == nil || t.driver == nil {
+	if t == nil {
 		result.Details = "connection not initialized"
 		return result
 	}
-	if t.driver.IsAlive() {
+	t.dm.RLock()
+	drv := t.driver
+	t.dm.RUnlock()
+	if drv == nil {
+		result.Details = "connection not initialized"
+		return result
+	}
+	if drv.IsAlive() {
 		result.Status = sdcpb.TargetStatus_CONNECTED
 	}
 	return result
 }
 
-// handleTransportError closes the current connection and kicks off a
-// background reconnect, then wraps err in types.ErrNotConnected so the
-// caller's caller (ultimately the TransactionSet gRPC handler, via
-// translateInternalToGrpcError) can classify it as recoverable.
-func (t *ncTarget) handleTransportError(ctx context.Context, err error) error {
-	_ = t.Close(ctx)
-	go t.reconnect(ctx)
+// retireDriver detaches failed from the target if it is still the active
+// driver, starts a background reconnect, and closes failed asynchronously so
+// the caller never blocks on a dead or wedged peer.
+func (t *ncTarget) retireDriver(ctx context.Context, failed Driver) {
+	t.dm.Lock()
+	if failed != nil && t.driver == failed {
+		t.driver = nil
+		if !t.reconnecting {
+			t.reconnecting = true
+			go t.reconnect(logf.IntoContext(t.reconnectCtx(), logf.FromContext(ctx)), 0)
+		}
+	}
+	t.dm.Unlock()
+
+	if failed != nil {
+		go func() { _ = failed.Close() }()
+	}
+}
+
+// retirePoisoned retires failed when candidate cleanup or unlock fails, leaving
+// the primary RPC result untouched while respecting capabilities-changed cooldown.
+func (t *ncTarget) retirePoisoned(ctx context.Context, failed Driver, err error) {
+	if errors.Is(err, nctypes.ErrCapabilitiesChanged) {
+		t.retireCapabilitiesChanged(ctx, failed, err)
+		return
+	}
+	t.retireDriver(ctx, failed)
+}
+
+// handleTransportError retires the driver that failed, starts a background
+// reconnect, and wraps err in types.ErrNotConnected so the caller's caller
+// (ultimately the TransactionSet gRPC handler, via translateInternalToGrpcError)
+// can classify it as recoverable.
+func (t *ncTarget) handleTransportError(ctx context.Context, failed Driver, err error) error {
+	t.retireDriver(ctx, failed)
 	return fmt.Errorf("%s: %w: %w", t.name, types.ErrNotConnected, err)
 }
 
+// handleSessionError retires drv and wraps err in ErrNotConnected when err
+// indicates a dead or stale session (transport drop, capabilities-changed, or
+// a lock the session itself still holds).
+// It reports false without side effects for semantic RPC errors.
+func (t *ncTarget) handleSessionError(ctx context.Context, drv Driver, err error) (error, bool) {
+	if isTransportError(err) {
+		return t.handleTransportError(ctx, drv, err), true
+	}
+	if errors.Is(err, nctypes.ErrLockHeldBySelf) {
+		// closing the session releases its lock and discards its uncommitted changes
+		logf.FromContext(ctx).Error(err, "session already holds the datastore lock, retiring session")
+		return t.handleTransportError(ctx, drv, err), true
+	}
+	if errors.Is(err, nctypes.ErrCapabilitiesChanged) {
+		return t.handleCapabilitiesChanged(ctx, drv, err), true
+	}
+	return err, false
+}
+
+// defaultCapabilitiesReconnectCooldown is the minimum interval between two
+// reconnect dials triggered by a capabilities-changed rpc-error.
+const defaultCapabilitiesReconnectCooldown = 30 * time.Second
+
+func (t *ncTarget) capabilitiesCooldown() time.Duration {
+	if t.capsReconnectCooldown > 0 {
+		return t.capsReconnectCooldown
+	}
+	return defaultCapabilitiesReconnectCooldown
+}
+
+func (t *ncTarget) retireCapabilitiesChanged(ctx context.Context, failed Driver, err error) {
+	log := logf.FromContext(ctx)
+	cooldown := t.capabilitiesCooldown()
+
+	var (
+		retired bool
+		delay   time.Duration
+	)
+	t.dm.Lock()
+	if failed != nil && t.driver == failed {
+		retired = true
+		t.driver = nil
+		now := time.Now()
+		if now.Before(t.nextCapsReconnect) {
+			delay = t.nextCapsReconnect.Sub(now)
+		}
+		t.nextCapsReconnect = now.Add(delay).Add(cooldown)
+		if !t.reconnecting {
+			t.reconnecting = true
+			go t.reconnect(logf.IntoContext(t.reconnectCtx(), log), delay)
+		}
+	}
+	t.dm.Unlock()
+
+	if retired {
+		if delay > 0 {
+			log.Info("device reports capabilities-changed within cooldown, delaying reconnect", "delay", delay, "error", err.Error())
+		} else {
+			log.Info("device reports capabilities-changed, reconnecting", "error", err.Error())
+		}
+	}
+	if failed != nil {
+		go func() { _ = failed.Close() }()
+	}
+}
+
+// handleCapabilitiesChanged retires failed after a capabilities-changed
+// rpc-error and schedules a background reconnect so the new session performs a
+// fresh hello exchange.
+//
+// Dials triggered by capabilities-changed are spaced by at least the target's
+// capabilities cooldown; if another session hits capabilities-changed inside
+// that window, it is still retired immediately while dialing waits out the
+// remaining cooldown.
+func (t *ncTarget) handleCapabilitiesChanged(ctx context.Context, failed Driver, err error) error {
+	t.retireCapabilitiesChanged(ctx, failed, err)
+	return fmt.Errorf("%s: %w: %w", t.name, types.ErrNotConnected, err)
+}
+
+func (t *ncTarget) reconnectCtx() context.Context {
+	if t.lifeCtx == nil {
+		return context.Background()
+	}
+	return t.lifeCtx
+}
+
+// Close stops any pending reconnect and closes the current driver.
 func (t *ncTarget) Close(ctx context.Context) error {
 	if t == nil {
 		return nil
 	}
-	if t.driver == nil {
+	if t.lifeStop != nil {
+		t.lifeStop()
+	}
+	t.dm.Lock()
+	drv := t.driver
+	t.driver = nil
+	t.dm.Unlock()
+	if drv == nil {
 		return nil
 	}
-	return t.driver.Close()
+	return drv.Close()
 }
 
-func (t *ncTarget) reconnect(ctx context.Context) {
-	t.m.Lock()
-	defer t.m.Unlock()
-
+// reconnect opens a replacement driver, waiting initialDelay before the first
+// attempt and retrying every ConnectRetry until one succeeds or ctx ends. Only
+// one reconnect runs at a time (see reconnecting).
+func (t *ncTarget) reconnect(ctx context.Context, initialDelay time.Duration) {
 	log := logf.FromContext(ctx)
-
-	if t.Status().IsConnected() {
-		return
+	newDriver := t.newDriver
+	if newDriver == nil {
+		newDriver = newScrapligoDriver
 	}
 
-	var err error
+	if initialDelay > 0 {
+		timer := time.NewTimer(initialDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			t.finishReconnect(ctx, nil)
+			return
+		case <-timer.C:
+		}
+	}
+
 	log.Info("NETCONF reconnecting")
 	for {
-		t.driver, err = scrapligo.NewScrapligoNetconfTarget(t.sbiConfig)
-		if err != nil {
-			log.Error(err, "failed to create NETCONF driver")
-			time.Sleep(t.sbiConfig.ConnectRetry)
-			continue
+		d, err := newDriver(t.sbiConfig)
+		if err == nil {
+			if !t.finishReconnect(ctx, d) {
+				_ = d.Close()
+				return
+			}
+			log.Info("NETCONF reconnected")
+			return
 		}
-		log.Info("NETCONF reconnected")
-		return
+		log.Error(err, "failed to create NETCONF driver")
+
+		timer := time.NewTimer(t.sbiConfig.ConnectRetry)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			t.finishReconnect(ctx, nil)
+			return
+		case <-timer.C:
+		}
 	}
+}
+
+// finishReconnect ends the reconnect cycle and installs d as the current
+// driver. It reports false without installing d when ctx is already done or
+// d is nil; the caller then owns closing d.
+func (t *ncTarget) finishReconnect(ctx context.Context, d Driver) bool {
+	t.dm.Lock()
+	defer t.dm.Unlock()
+	t.reconnecting = false
+	if d == nil || ctx.Err() != nil {
+		return false
+	}
+	t.driver = d
+	return true
 }
 
 // filterRPCErrors takes the given etree.Document, filters the document for rpc-errors with the given severity
-// and returns them collectively as a []string
+// and returns them collectively as a []string. The severity is compared after trimming whitespace, matching
+// how the driver classifies rpc-errors, and the document is left unmodified.
 func filterRPCErrors(xml *etree.Document, severity string) ([]string, error) {
 	var result []string
-	rpcErrs := xml.FindElements(fmt.Sprintf("//rpc-error[error-severity='%s']", severity))
-	for _, rpcErr := range rpcErrs {
-		d := etree.NewDocumentWithRoot(rpcErr)
+	for _, rpcErr := range xml.FindElements("//rpc-error") {
+		sev := rpcErr.SelectElement("error-severity")
+		if sev == nil || strings.TrimSpace(sev.Text()) != severity {
+			continue
+		}
+		d := etree.NewDocumentWithRoot(rpcErr.Copy())
 		s, err := d.WriteToString()
 		if err != nil {
 			return nil, err
@@ -246,6 +466,7 @@ func filterRPCErrors(xml *etree.Document, severity string) ([]string, error) {
 
 func (t *ncTarget) setToDevice(ctx context.Context, commitDatastore string, source types.TargetSource) (*sdcpb.SetDataResponse, error) {
 	log := logf.FromContext(ctx).WithValues("commit-datastore", commitDatastore)
+	ctx = logf.IntoContext(ctx, log)
 	xtree, err := source.ToXML(ctx, true, t.sbiConfig.NetconfOptions.IncludeNS, t.sbiConfig.NetconfOptions.OperationWithNamespace, t.sbiConfig.NetconfOptions.UseOperationRemove)
 	if err != nil {
 		return nil, err
@@ -265,21 +486,70 @@ func (t *ncTarget) setToDevice(ctx context.Context, commitDatastore string, sour
 
 	log.V(logf.VTrace).Info("generated config XML", "xml", xdoc)
 
-	// edit the config
-	resp, err := t.driver.EditConfig(commitDatastore, xdoc)
+	drv, err := t.getDriver()
+	if err != nil {
+		return nil, err
+	}
+
+	switch commitDatastore {
+	case config.NCCommitDatastoreCandidate:
+		return t.setCandidate(ctx, drv, xdoc)
+	default:
+		return t.setRunning(ctx, drv, xdoc)
+	}
+}
+
+func (t *ncTarget) setRunning(ctx context.Context, drv Driver, xdoc string) (*sdcpb.SetDataResponse, error) {
+	resp, err := drv.EditConfig(config.NCCommitDatastoreRunning, xdoc)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "failed during edit-config")
+		if sessErr, ok := t.handleSessionError(ctx, drv, err); ok {
+			return nil, sessErr
+		}
+		return nil, err
+	}
+	rpcWarnings, err := filterRPCErrors(resp.Doc, "warning")
+	if err != nil {
+		return nil, fmt.Errorf("filtering netconf rpc-errors with severity warnings: %w", err)
+	}
+	return &sdcpb.SetDataResponse{
+		Warnings:  rpcWarnings,
+		Timestamp: time.Now().UnixNano(),
+	}, nil
+}
+
+// setCandidate edits and commits the candidate datastore under its lock. On
+// return the candidate is unlocked, after discarding uncommitted changes when
+// the Set failed; a lost or retired session needs neither, as the device
+// releases both when the session closes.
+func (t *ncTarget) setCandidate(ctx context.Context, drv Driver, xdoc string) (_ *sdcpb.SetDataResponse, err error) {
+	log := logf.FromContext(ctx)
+	if err := t.lockCandidate(ctx, drv); err != nil {
+		return nil, err
+	}
+
+	defer func() {
+		if errors.Is(err, types.ErrNotConnected) {
+			return
+		}
+		if err != nil {
+			if discardErr := drv.Discard(); discardErr != nil {
+				log.Error(discardErr, "failed while discarding pending changes, retiring session")
+				t.retirePoisoned(ctx, drv, discardErr)
+				return
+			}
+		}
+		if _, unlockErr := drv.Unlock(config.NCCommitDatastoreCandidate); unlockErr != nil {
+			log.Error(unlockErr, "failed unlocking candidate datastore, retiring session")
+			t.retirePoisoned(ctx, drv, unlockErr)
+		}
+	}()
+
+	resp, err := drv.EditConfig(config.NCCommitDatastoreCandidate, xdoc)
 	if err != nil {
 		log.Error(err, "failed during edit-config")
-		if isTransportError(err) {
-			return nil, t.handleTransportError(ctx, err)
-		}
-
-		// candidate should discard on error
-		if commitDatastore == "candidate" {
-			err2 := t.driver.Discard()
-			if err2 != nil {
-				// log failed discard
-				log.Error(err2, "failed while discarding pending changes")
-			}
+		if sessErr, ok := t.handleSessionError(ctx, drv, err); ok {
+			return nil, sessErr
 		}
 		return nil, err
 	}
@@ -288,20 +558,62 @@ func (t *ncTarget) setToDevice(ctx context.Context, commitDatastore string, sour
 		return nil, fmt.Errorf("filtering netconf rpc-errors with severity warnings: %w", err)
 	}
 
-	// candidate stores need to commit the changes to running
-	if commitDatastore == "candidate" {
-		log.Info("committing changes on target")
-		// commit the config
-		err = t.driver.Commit()
-		if err != nil {
-			if isTransportError(err) {
-				return nil, t.handleTransportError(ctx, err)
-			}
-			return nil, err
+	log.Info("committing changes on target")
+	commitResp, err := drv.Commit()
+	if err != nil {
+		log.Error(err, "failed during commit")
+		if sessErr, ok := t.handleSessionError(ctx, drv, err); ok {
+			return nil, sessErr
 		}
+		return nil, err
 	}
+	commitWarnings, err := filterRPCErrors(commitResp.Doc, "warning")
+	if err != nil {
+		// the commit already took effect, so a warning-parsing failure must not fail the Set
+		log.Error(err, "failed filtering commit reply for warnings, reporting commit as successful")
+	}
+	rpcWarnings = append(rpcWarnings, commitWarnings...)
 	return &sdcpb.SetDataResponse{
 		Warnings:  rpcWarnings,
 		Timestamp: time.Now().UnixNano(),
 	}, nil
+}
+
+// lockCandidate acquires the candidate datastore lock, waiting a bounded time
+// while another entity holds it, and discarding uncommitted candidate changes
+// and retrying once when lock failure reports no active lock holder.
+func (t *ncTarget) lockCandidate(ctx context.Context, drv Driver) error {
+	log := logf.FromContext(ctx)
+	err := t.lockRetry.Do(ctx, func() error {
+		_, err := drv.Lock(config.NCCommitDatastoreCandidate)
+		return err
+	})
+	if err == nil {
+		return nil
+	}
+	if sessErr, ok := t.handleSessionError(ctx, drv, err); ok {
+		return sessErr
+	}
+	if errors.Is(err, nctypes.ErrLockHeld) {
+		log.Error(err, "failed locking candidate datastore")
+		return err
+	}
+
+	log.Info("candidate lock failed without active lock holder, discarding pending changes and retrying lock", "error", err.Error())
+	if discardErr := drv.Discard(); discardErr != nil {
+		if sessErr, ok := t.handleSessionError(ctx, drv, discardErr); ok {
+			return sessErr
+		}
+		log.Error(discardErr, "failed discarding dirty candidate before lock retry")
+		return err
+	}
+
+	if _, retryErr := drv.Lock(config.NCCommitDatastoreCandidate); retryErr != nil {
+		log.Error(retryErr, "failed locking candidate datastore after discard")
+		if sessErr, ok := t.handleSessionError(ctx, drv, retryErr); ok {
+			return sessErr
+		}
+		return retryErr
+	}
+	return nil
 }

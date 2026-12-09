@@ -11,6 +11,11 @@ import (
 // datastore is not established
 var ErrNotConnected = errors.New("not connected")
 
+// ErrDeviceLocked indicates the device rejected a configuration change because
+// another session or management entity holds the target datastore lock. The
+// condition is transient; callers may retry later.
+var ErrDeviceLocked = errors.New("device datastore locked")
+
 // TargetStatus is the southbound connection state of a target. The zero value
 // is sdcpb.TargetStatus_UNKNOWN
 type TargetStatus struct {
