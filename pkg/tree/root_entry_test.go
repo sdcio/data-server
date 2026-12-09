@@ -677,3 +677,66 @@ func TestRootEntry_GetUpdatesForOwner(t *testing.T) {
 		})
 	}
 }
+
+func TestRootEntry_ExplicitDeleteBelowDeletedIntentWins(t *testing.T) {
+	type intent struct {
+		name string
+		prio int32
+		val  string
+	}
+	intents := []intent{{name: "A", prio: 5, val: "hallo a"}, {name: "B", prio: 10, val: "hallo b"}}
+
+	for _, onlyIntended := range []bool{false, true} {
+		for _, order := range [][]intent{{intents[0], intents[1]}, {intents[1], intents[0]}} {
+			t.Run(fmt.Sprintf("onlyIntended=%t/first=%s", onlyIntended, order[0].name), func(t *testing.T) {
+				ctx := context.Background()
+				mockCtrl := gomock.NewController(t)
+				defer mockCtrl.Finish()
+
+				scb, err := testhelper.GetSchemaClientBound(t, mockCtrl)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))
+				root, err := NewTreeRoot(ctx, NewTreeContext(scb, p))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				importJSON := func(owner string, prio int32, val string) {
+					conf := map[string]any{"patterntest": val}
+					if _, err := root.ImportConfig(ctx, &sdcpb.Path{}, jsonImporter.NewJsonTreeImporter(conf, owner, prio, false), testhelper.FlagsExisting, p); err != nil {
+						t.Fatal(err)
+					}
+				}
+				importJSON(consts.RunningIntentName, consts.RunningValuesPrio, "hallo a")
+				for _, i := range order {
+					importJSON(i.name, i.prio, i.val)
+				}
+
+				ps := sdcpb.NewPathSet().AddPath(&sdcpb.Path{Elem: []*sdcpb.PathElem{{Name: "patterntest"}}})
+				root.GetTreeContext().ExplicitDeletes().Add("E", 7, ps)
+
+				marker := processors.NewOwnerDeleteMarker(&processors.OwnerDeleteMarkerProcessorParams{Owner: "A", OnlyIntended: onlyIntended})
+				if err := marker.Run(root.Entry, p); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := root.FinishInsertionPhase(ctx); err != nil {
+					t.Fatal(err)
+				}
+
+				if upds := root.GetHighestPrecedence(true); len(upds) != 0 {
+					t.Errorf("GetHighestPrecedence(true) = %v, want no updates", upds)
+				}
+				dels, err := root.GetDeletes()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if diff := cmp.Diff([]string{"/patterntest"}, dels.SdcpbPaths().ToXPathSlice()); diff != "" {
+					t.Errorf("GetDeletes() mismatch (-want +got):\n%s", diff)
+				}
+			})
+		}
+	}
+}
