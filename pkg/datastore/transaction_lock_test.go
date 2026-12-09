@@ -33,7 +33,8 @@ func newLockTestDatastore(t *testing.T) (*Datastore, *mocktarget.MockTarget, *mo
 	if err != nil {
 		t.Fatal(err)
 	}
-	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	scb := schemaClient.NewRegistry(sc).GetOrCreate(schema)
+	t.Cleanup(scb.Close)
 
 	ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
 	ccb.EXPECT().

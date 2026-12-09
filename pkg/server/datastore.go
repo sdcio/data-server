@@ -211,7 +211,7 @@ func (s *Server) CreateDataStore(ctx context.Context, req *sdcpb.CreateDataStore
 	ds, err := datastore.New(
 		s.ctx,
 		dsConfig,
-		s.schemaClient,
+		s.schemaRegistry,
 		s.cacheClient,
 		s.gnmiOpts...)
 	if err != nil {
@@ -220,7 +220,7 @@ func (s *Server) CreateDataStore(ctx context.Context, req *sdcpb.CreateDataStore
 	}
 	err = s.datastores.AddDatastore(ctx, ds)
 	if err != nil {
-		_ = ds.Stop(ctx)
+		_ = ds.Discard(ctx)
 		log.Error(err, "failed adding new datastore")
 		return nil, err
 	}

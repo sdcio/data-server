@@ -506,7 +506,8 @@ func newPerformRevertFixture(t *testing.T, ctrl *gomock.Controller) *performReve
 	if err != nil {
 		t.Fatal(err)
 	}
-	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	scb := schemaClient.NewRegistry(sc).GetOrCreate(schema)
+	t.Cleanup(scb.Close)
 
 	fixtureDevice := &sdcio_schema.Device{
 		Interface: map[string]*sdcio_schema.SdcioModel_Interface{
