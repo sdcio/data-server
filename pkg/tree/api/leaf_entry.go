@@ -44,10 +44,15 @@ func (l *LeafEntry) GetEntry() Entry {
 	return l.parentEntry
 }
 
-// MarkUpdate indicate that the entry is an Updated value
+// MarkUpdate indicate that the entry is an Updated value.
+// The older of both timestamps is kept, so an owner changing its value retains
+// its standing in equal-priority tiebreaks.
 func (l *LeafEntry) MarkUpdate(u *types.Update) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.Update != nil && l.Update.Timestamp() < u.Timestamp() {
+		u.SetTimestamp(l.Update.Timestamp())
+	}
 	// set the new value
 	l.Update = u
 	// set the update flag

@@ -10,7 +10,7 @@ import (
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 )
 
-func CheckAndCreateKeysAsLeafs(ctx context.Context, e api.Entry, intentName string, prio int32, insertFlag *types.UpdateInsertFlags) error {
+func CheckAndCreateKeysAsLeafs(ctx context.Context, e api.Entry, intentName string, prio int32, ts int64, insertFlag *types.UpdateInsertFlags) error {
 	// keys themselfes do not have a schema attached.
 	// keys must be added to the last keys level, since that is carrying the list elements data
 	// hence if the entry has a schema attached, there is nothing to be done, return.
@@ -81,7 +81,7 @@ func CheckAndCreateKeysAsLeafs(ctx context.Context, e api.Entry, intentName stri
 			}
 
 			// Add the update to the tree
-			_, err = AddUpdateRecursive(ctx, child, path, types.NewUpdate(nil, tv, prio, intentName, 0), insertFlag)
+			_, err = AddUpdateRecursive(ctx, child, path, types.NewUpdate(nil, tv, prio, intentName, ts), insertFlag)
 			if err != nil {
 				return err
 			}
