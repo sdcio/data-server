@@ -284,10 +284,6 @@ func checkNotDefaultAllowedButIsDefaultOwner(le *LeafEntry, includeDefaults bool
 	return !includeDefaults && le.Owner() == treeconsts.DefaultsIntentName
 }
 
-func checkExistsAndDeleteFlagSet(le *LeafEntry) bool {
-	return le != nil && le.GetDeleteFlag()
-}
-
 func checkNewOrUpdateFlagSet(le *LeafEntry) bool {
 	return le.GetNewFlag() || le.GetUpdateFlag()
 }
@@ -307,8 +303,9 @@ func (lv *LeafVariants) GetRunning() *LeafEntry {
 	return nil
 }
 
-// GetHighesNewUpdated returns the LeafEntry with the highes priority
-// nil if no leaf entry exists.
+// GetHighestPrecedence returns the LeafEntry with the highest priority, nil if no leaf entry exists.
+// With onlyNewOrUpdated it returns the value to send to the device instead: the highest variant
+// not being deleted, unless it is running, or it is neither new nor updated and equals running.
 func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefaults bool, includeExplicitDelete bool) *LeafEntry {
 	lv.lesMutex.RLock()
 	defer lv.lesMutex.RUnlock()
@@ -319,29 +316,14 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 		return nil
 	}
 
-	// figure out the highest precedence LeafEntry
-	var highest *LeafEntry
-	// the second highests is the backup in case the highest is marked for deletion
-	// so this is not actually the second highest always, but the next candidate
-	var secondHighest *LeafEntry
+	// highest is the overall winner, remaining the winner among variants not being deleted
+	var highest, remaining *LeafEntry
 	for _, e := range lv.les {
-		// first entry set result to it
-		// if it is not marked for deletion
-		if highest == nil {
+		if highest == nil || highest.Priority() > e.Priority() {
 			highest = e
-			continue
 		}
-		// on a result != nil that is then not marked for deletion
-		// start comparing priorities and choose the one with the
-		// higher prio (lower number)
-		if highest.Priority() > e.Priority() {
-			secondHighest = highest
-			highest = e
-		} else {
-			// check if the update is at least higher prio (lower number) then the secondHighest
-			if secondHighest == nil || secondHighest.Priority() > e.Priority() && !e.GetDeleteFlag() {
-				secondHighest = e
-			}
+		if !e.GetDeleteFlag() && (remaining == nil || remaining.Priority() > e.Priority()) {
+			remaining = e
 		}
 	}
 
@@ -360,32 +342,27 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 		return highest
 	}
 
-	// if the highes is not marked for deletion and new or updated (=PrioChanged) return it
-	if !checkExistsAndDeleteFlagSet(highest) {
-		if checkNewOrUpdateFlagSet(highest) || lv.highestIsUnequalRunning(highest) {
-			return highest
-		}
+	if remaining == nil || !checkNotOwner(remaining, treeconsts.RunningIntentName) || checkNotDefaultAllowedButIsDefaultOwner(remaining, includeDefaults) {
 		return nil
 	}
-	// otherwise if the secondhighest is not marked for deletion return it
-	if secondHighest != nil && !checkExistsAndDeleteFlagSet(secondHighest) && checkNotOwner(secondHighest, treeconsts.RunningIntentName) {
-		return secondHighest
+	if checkNewOrUpdateFlagSet(remaining) || lv.highestIsUnequalRunning(remaining, remaining != highest) {
+		return remaining
 	}
-
-	// otherwise return nil
 	return nil
 }
 
-// highestIsUnequalRunning checks if the highest precedence LeafEntry is unequal to the running LeafEntry
+// highestIsUnequalRunning checks if the highest precedence LeafEntry is unequal to the running LeafEntry.
+// replacesDeleted reports that a variant being deleted outranks highest; the non-revertive
+// skip then does not apply, since the device still holds the deleted variant's value.
 // Expects the caller to hold the read lock on lesMutex.
-func (lv *LeafVariants) highestIsUnequalRunning(highest *LeafEntry) bool {
+func (lv *LeafVariants) highestIsUnequalRunning(highest *LeafEntry, replacesDeleted bool) bool {
 	// if highes is already running or even default, return false
 	if highest.Owner() == treeconsts.RunningIntentName {
 		return false
 	}
 
 	// if highest is not new or updated and highest is non-revertive
-	if !highest.IsNew && !highest.IsUpdated && lv.tc.NonRevertiveInfo().IsNonRevertive(highest.Owner(), lv.parentEntry) {
+	if !replacesDeleted && !highest.IsNew && !highest.IsUpdated && lv.tc.NonRevertiveInfo().IsNonRevertive(highest.Owner(), lv.parentEntry) {
 		return false
 	}
 
