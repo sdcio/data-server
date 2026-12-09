@@ -382,6 +382,61 @@ func TestGetSync_PassesSnapshotStartToRunning(t *testing.T) {
 	}
 }
 
+// TestGnmiSubscribe_CaptureSyncStartWhenResponseArrives verifies the causal
+// sync timestamp is captured when the Subscribe response is delivered, not when
+// the select loop began waiting on an empty channel.
+func TestGnmiSubscribe_CaptureSyncStartWhenResponseArrives(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	sc, schemaConf, err := testhelper.InitSDCIOSchema()
+	if err != nil {
+		t.Fatalf("init schema: %v", err)
+	}
+	scb := schemaClientPkg.NewSchemaClientBound(schemaConf, sc)
+	sharedPool := pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))
+	store := newFakeRunningStore(scb, sharedPool)
+	close(store.firstUnblock)
+
+	respChan := make(chan *gnmi.SubscribeResponse)
+	target := &fakeSyncTarget{
+		respChan: respChan,
+		errChan:  make(chan error, 1),
+	}
+	ss := NewStreamSync(ctx, target, &config.SyncProtocol{
+		Name:  "test",
+		Paths: []string{"/interface"},
+		Mode:  "on-change",
+	}, store, scb, sharedPool)
+
+	updChan := make(chan *NotificationData, 4)
+	go ss.gnmiSubscribe(nil, updChan)
+
+	time.Sleep(50 * time.Millisecond)
+	idleEndedAt := time.Now().UnixNano()
+
+	respChan <- interfaceDescriptionNotif("ethernet-1/1", "drifted")
+	respChan <- syncRespMsg()
+
+	deadline := time.Now().Add(3 * time.Second)
+	var gotUpdateAt int64
+	for gotUpdateAt == 0 && time.Now().Before(deadline) {
+		select {
+		case noti := <-updChan:
+			if len(noti.updates) > 0 {
+				gotUpdateAt = noti.syncStartedAt
+			}
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if gotUpdateAt == 0 {
+		t.Fatal("timed out waiting for streamed notification")
+	}
+	if gotUpdateAt < idleEndedAt {
+		t.Fatalf("syncStartedAt=%d, want at or after idle ended at %d", gotUpdateAt, idleEndedAt)
+	}
+}
+
 func TestNotificationProcessor_PreservesPreQueueStartTime(t *testing.T) {
 	ctx := context.Background()
 	sc, schemaConf, err := testhelper.InitSDCIOSchema()

@@ -269,11 +269,11 @@ func (s *StreamSync) buildTreeSyncWithDatastore(cUS <-chan *NotificationData, in
 				}
 				continue
 			}
-			if batchStartedAt == 0 {
+			if noti.syncStartedAt == 0 {
+				noti.syncStartedAt = time.Now().UnixNano()
+			}
+			if batchStartedAt == 0 || noti.syncStartedAt > batchStartedAt {
 				batchStartedAt = noti.syncStartedAt
-				if batchStartedAt == 0 {
-					batchStartedAt = time.Now().UnixNano()
-				}
 			}
 			err := syncTree.AddUpdatesRecursive(s.ctx, noti.updates, uif)
 			if err != nil {
@@ -324,7 +324,6 @@ func (s *StreamSync) gnmiSubscribe(subReq *gnmi.SubscribeRequest, updChan chan<-
 
 	syncStartTime := time.Now()
 	for {
-		syncStartedAt := time.Now().UnixNano()
 		select {
 		case <-s.ctx.Done():
 			return
@@ -343,6 +342,7 @@ func (s *StreamSync) gnmiSubscribe(subReq *gnmi.SubscribeRequest, updChan chan<-
 			if !ok {
 				return
 			}
+			syncStartedAt := time.Now().UnixNano()
 			switch r := resp.GetResponse().(type) {
 			case *gnmi.SubscribeResponse_Update:
 				err = taskPool.Submit(newNotificationProcessorTask(resp.GetUpdate(), taskParams, syncStartedAt))
