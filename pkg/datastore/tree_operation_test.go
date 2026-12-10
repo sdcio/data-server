@@ -71,6 +71,7 @@ func TestDatastore_populateTree(t *testing.T) {
 		intentName           string
 		intentPrio           int32
 		intentDelete         bool
+		onlyIntended         bool // orphan delete: remove the intent from the intended store only
 		expectedModify       []*types.PathAndUpdate
 		expectedDeletes      []string // xpath deletes
 		expectedOwnerDeletes []string // xpath deletes
@@ -1451,6 +1452,142 @@ func TestDatastore_populateTree(t *testing.T) {
 			intendedStoreUpdates: []*types.PathAndUpdate{},
 			runningStoreUpdates:  []*types.PathAndUpdate{},
 		},
+		{
+			name:          "ChoiceCase - orphan delete of a case absent from the device",
+			intentName:    owner1,
+			intentPrio:    prio5,
+			intentReqPath: nil,
+			intentReqValue: func() (string, error) {
+				return "{}", nil
+			},
+			intentDelete: true,
+			onlyIntended: true,
+			expectedOwnerDeletes: []string{
+				"/choices/case1/case-elem/elem",
+			},
+			intendedStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(&sdcpb.Path{Elem: []*sdcpb.PathElem{
+					sdcpb.NewPathElem("choices", nil),
+					sdcpb.NewPathElem("case1", nil),
+					sdcpb.NewPathElem("case-elem", nil),
+					sdcpb.NewPathElem("elem", nil),
+				}, IsRootBased: true},
+					types.NewUpdate(nil, testhelper.GetStringTvProto("case1-content"), prio5, owner1, 0)),
+			},
+			runningStoreUpdates: []*types.PathAndUpdate{},
+		},
+		{
+			name:          "ChoiceCase - orphan delete of a case present on the device",
+			intentName:    owner1,
+			intentPrio:    prio5,
+			intentReqPath: nil,
+			intentReqValue: func() (string, error) {
+				return "{}", nil
+			},
+			intentDelete: true,
+			onlyIntended: true,
+			expectedOwnerDeletes: []string{
+				"/choices/case1/case-elem/elem",
+			},
+			intendedStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(&sdcpb.Path{Elem: []*sdcpb.PathElem{
+					sdcpb.NewPathElem("choices", nil),
+					sdcpb.NewPathElem("case1", nil),
+					sdcpb.NewPathElem("case-elem", nil),
+					sdcpb.NewPathElem("elem", nil),
+				}, IsRootBased: true},
+					types.NewUpdate(nil, testhelper.GetStringTvProto("case1-content"), prio5, owner1, 0)),
+			},
+			runningStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(&sdcpb.Path{Elem: []*sdcpb.PathElem{
+					sdcpb.NewPathElem("choices", nil),
+					sdcpb.NewPathElem("case1", nil),
+					sdcpb.NewPathElem("case-elem", nil),
+					sdcpb.NewPathElem("elem", nil),
+				}, IsRootBased: true},
+					types.NewUpdate(nil, testhelper.GetStringTvProto("case1-content"), consts.RunningValuesPrio, consts.RunningIntentName, 0)),
+			},
+		},
+		{
+			name:          "ChoiceCase - orphan delete of a case while the device holds another case",
+			intentName:    owner1,
+			intentPrio:    prio5,
+			intentReqPath: nil,
+			intentReqValue: func() (string, error) {
+				return "{}", nil
+			},
+			intentDelete: true,
+			onlyIntended: true,
+			expectedOwnerDeletes: []string{
+				"/choices/case1/case-elem/elem",
+			},
+			intendedStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(&sdcpb.Path{Elem: []*sdcpb.PathElem{
+					sdcpb.NewPathElem("choices", nil),
+					sdcpb.NewPathElem("case1", nil),
+					sdcpb.NewPathElem("case-elem", nil),
+					sdcpb.NewPathElem("elem", nil),
+				}, IsRootBased: true},
+					types.NewUpdate(nil, testhelper.GetStringTvProto("case1-content"), prio5, owner1, 0)),
+			},
+			runningStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(&sdcpb.Path{Elem: []*sdcpb.PathElem{
+					sdcpb.NewPathElem("choices", nil),
+					sdcpb.NewPathElem("case2", nil),
+					sdcpb.NewPathElem("log", nil),
+				}, IsRootBased: true},
+					types.NewUpdate(nil, TypedValueTrue, consts.RunningValuesPrio, consts.RunningIntentName, 0)),
+			},
+		},
+		{
+			name:          "ChoiceCase - orphan delete of a case does not shadow a remaining intent's case",
+			intentName:    owner1,
+			intentPrio:    prio5,
+			intentReqPath: nil,
+			intentReqValue: func() (string, error) {
+				return "{}", nil
+			},
+			intentDelete: true,
+			onlyIntended: true,
+			expectedModify: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(&sdcpb.Path{Elem: []*sdcpb.PathElem{
+					sdcpb.NewPathElem("choices", nil),
+					sdcpb.NewPathElem("case2", nil),
+					sdcpb.NewPathElem("log", nil),
+				}, IsRootBased: true},
+					types.NewUpdate(nil, TypedValueTrue, prio10, owner2, 0)),
+			},
+			expectedDeletes: []string{
+				"/choices/case1",
+			},
+			expectedOwnerDeletes: []string{
+				"/choices/case1/case-elem/elem",
+			},
+			intendedStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(&sdcpb.Path{Elem: []*sdcpb.PathElem{
+					sdcpb.NewPathElem("choices", nil),
+					sdcpb.NewPathElem("case1", nil),
+					sdcpb.NewPathElem("case-elem", nil),
+					sdcpb.NewPathElem("elem", nil),
+				}, IsRootBased: true},
+					types.NewUpdate(nil, testhelper.GetStringTvProto("case1-content"), prio5, owner1, 0)),
+				types.NewPathAndUpdate(&sdcpb.Path{Elem: []*sdcpb.PathElem{
+					sdcpb.NewPathElem("choices", nil),
+					sdcpb.NewPathElem("case2", nil),
+					sdcpb.NewPathElem("log", nil),
+				}, IsRootBased: true},
+					types.NewUpdate(nil, TypedValueTrue, prio10, owner2, 0)),
+			},
+			runningStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(&sdcpb.Path{Elem: []*sdcpb.PathElem{
+					sdcpb.NewPathElem("choices", nil),
+					sdcpb.NewPathElem("case1", nil),
+					sdcpb.NewPathElem("case-elem", nil),
+					sdcpb.NewPathElem("elem", nil),
+				}, IsRootBased: true},
+					types.NewUpdate(nil, testhelper.GetStringTvProto("case1-content"), consts.RunningValuesPrio, consts.RunningIntentName, 0)),
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -1499,7 +1636,7 @@ func TestDatastore_populateTree(t *testing.T) {
 			}
 
 			sharedTaskPool := pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))
-			ownerDeleteMarker := processors.NewOwnerDeleteMarker(&processors.OwnerDeleteMarkerProcessorParams{Owner: tt.intentName, OnlyIntended: false})
+			ownerDeleteMarker := processors.NewOwnerDeleteMarker(&processors.OwnerDeleteMarkerProcessorParams{Owner: tt.intentName, OnlyIntended: tt.onlyIntended})
 			err = ownerDeleteMarker.Run(root.Entry, sharedTaskPool)
 			if err != nil {
 				t.Error(err)
