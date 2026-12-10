@@ -2,6 +2,8 @@ package api
 
 import (
 	"math"
+
+	treeconsts "github.com/sdcio/data-server/pkg/tree/consts"
 )
 
 type ChoiceResolvers map[string]*choiceResolver
@@ -103,10 +105,12 @@ func (c *choiceResolver) AddCase(name string, elements []string) *choicesCase {
 	return cse
 }
 
-// SetValue Sets the priority value that the given elements with its entire branch has calculated
-func (c *choiceResolver) SetValue(elemName string, highestWODel int32, highestDelete int32, highestWONew int32, isDeleted bool) {
+// SetValue sets the highest precedence values of the element's branch: without
+// deleted variants, of orphan-deleted variants only, and without new variants.
+func (c *choiceResolver) SetValue(elemName string, highestWODel int32, highestOrphaned int32, highestWONew int32) {
 	elem := c.elements[elemName]
 	elem.highestWODeleted = highestWODel
+	elem.highestOrphaned = highestOrphaned
 	elem.highestWONew = highestWONew
 }
 
@@ -128,27 +132,36 @@ func (c *choiceResolver) GetSkipElements() []string {
 	return result
 }
 
+// getBestCases returns the active case after the pending transaction and the
+// active case before it. After the transaction, a remaining intent decides;
+// otherwise an orphan-deleted case stays active over running, since its
+// content is left on the device as is.
 func (c *choiceResolver) getBestCases() (*choicesCase, *choicesCase) {
 	if c == nil {
 		return nil, nil
 	}
-	var highestCaseWODeleted, highestCaseWONew *choicesCase
-	highesPrecedenceWODeletedValue := int32(math.MaxInt32)
-	highesPrecedenceWONewValue := int32(math.MaxInt32)
-
-	for _, cas := range c.cases {
-		actualCaseWODeletedValue := cas.getHighestPrecedenceWODeleted()
-		if actualCaseWODeletedValue < highesPrecedenceWODeletedValue {
-			highesPrecedenceWODeletedValue = actualCaseWODeletedValue
-			highestCaseWODeleted = cas
-		}
-		actualCaseWONewValue := cas.getHighestPrecedenceWONew()
-		if actualCaseWONewValue < highesPrecedenceWONewValue {
-			highesPrecedenceWONewValue = actualCaseWONewValue
-			highestCaseWONew = cas
+	bestNow, bestNowValue := c.bestCaseBy((*choicesCase).getHighestPrecedenceWODeleted)
+	if bestNowValue >= treeconsts.RunningValuesPrio {
+		if orphaned, _ := c.bestCaseBy((*choicesCase).getHighestPrecedenceOrphaned); orphaned != nil {
+			bestNow = orphaned
 		}
 	}
-	return highestCaseWODeleted, highestCaseWONew
+	bestBefore, _ := c.bestCaseBy((*choicesCase).getHighestPrecedenceWONew)
+	return bestNow, bestBefore
+}
+
+// bestCaseBy returns the case with the highest precedence (lowest value) and
+// that value, or nil if no case holds a value.
+func (c *choiceResolver) bestCaseBy(value func(*choicesCase) int32) (*choicesCase, int32) {
+	var best *choicesCase
+	bestValue := int32(math.MaxInt32)
+	for _, cas := range c.cases {
+		if v := value(cas); v < bestValue {
+			bestValue = v
+			best = cas
+		}
+	}
+	return best, bestValue
 }
 
 func (c *choiceResolver) GetBestCaseNow() *choicesCase {
@@ -224,6 +237,16 @@ func (c *choicesCase) getHighestPrecedenceWODeleted() int32 {
 	return result
 }
 
+func (c *choicesCase) getHighestPrecedenceOrphaned() int32 {
+	result := int32(math.MaxInt32)
+	for _, elem := range c.elements {
+		if elem.highestOrphaned < result {
+			result = elem.highestOrphaned
+		}
+	}
+	return result
+}
+
 func (c *choicesCase) deepCopy() *choicesCase {
 	if c == nil {
 		return nil
@@ -241,6 +264,7 @@ func (c *choicesCase) deepCopy() *choicesCase {
 type caseElement struct {
 	name             string
 	highestWODeleted int32
+	highestOrphaned  int32
 	highestWONew     int32
 }
 
@@ -257,6 +281,7 @@ func (c *caseElement) deepCopy() *caseElement {
 	return &caseElement{
 		name:             c.name,
 		highestWODeleted: c.highestWODeleted,
+		highestOrphaned:  c.highestOrphaned,
 		highestWONew:     c.highestWONew,
 	}
 }

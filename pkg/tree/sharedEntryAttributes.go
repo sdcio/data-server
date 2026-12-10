@@ -554,33 +554,18 @@ func (s *sharedEntryAttributes) populateChoiceCaseResolvers(_ context.Context) e
 	// if choice/cases exist, process it
 	for _, choiceResolver := range s.choicesResolvers {
 		for _, elem := range choiceResolver.GetElementNames() {
-			isDeleted := false
-			highestWDeleted := int32(math.MaxInt32)
 			highestWODeleted := int32(math.MaxInt32)
+			highestOrphaned := int32(math.MaxInt32)
 			highestWONew := int32(math.MaxInt32)
 
 			child, childExists := s.childs.GetEntry(elem)
 			// set the value from the tree as well
 			if childExists {
-				valWDeleted := ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterAll)
-				if valWDeleted <= highestWDeleted {
-					highestWDeleted = valWDeleted
-					if child.CanDelete() {
-						isDeleted = true
-					}
-				}
-
-				valWODeleted := ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterWithoutDeleted)
-				if valWODeleted <= highestWODeleted {
-					highestWODeleted = valWODeleted
-				}
-				valWONew := ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterWithoutNew)
-				if valWONew <= highestWONew {
-					highestWONew = valWONew
-				}
-
+				highestWODeleted = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterWithoutDeleted)
+				highestOrphaned = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterOrphaned)
+				highestWONew = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterWithoutNew)
 			}
-			choiceResolver.SetValue(elem, highestWODeleted, highestWDeleted, highestWONew, isDeleted)
+			choiceResolver.SetValue(elem, highestWODeleted, highestOrphaned, highestWONew)
 		}
 	}
 	return nil

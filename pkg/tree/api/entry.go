@@ -110,3 +110,9 @@ func HighestPrecedenceFilterWithoutNew(le *LeafEntry) bool {
 func HighestPrecedenceFilterWithoutDeleted(le *LeafEntry) bool {
 	return !le.GetDeleteFlag()
 }
+
+// HighestPrecedenceFilterOrphaned keeps variants removed from the intended store
+// only (orphan delete), whose value stays on the device.
+func HighestPrecedenceFilterOrphaned(le *LeafEntry) bool {
+	return le.GetDeleteFlag() && le.GetDeleteOnlyIntendedFlag()
+}
