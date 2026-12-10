@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/sdcio/data-server/mocks/mockschemaclientbound"
 	"github.com/sdcio/data-server/pkg/tree/types"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
@@ -63,18 +64,15 @@ func PathMapIndex(elems []string) string {
 
 // DiffStringSlice compares two string slices returning the
 func DiffStringSlice(s1, s2 []string, forceNoSideEffect bool) string {
-	var tmp []string
 	// to avoid side effects we copy the slices before sorting them
 	if forceNoSideEffect {
-		copy(s1, tmp)
-		s1 = tmp
-		copy(s2, tmp)
-		s2 = tmp
+		s1 = slices.Clone(s1)
+		s2 = slices.Clone(s2)
 	}
 
 	slices.Sort(s1)
 	slices.Sort(s2)
-	return cmp.Diff(s1, s2)
+	return cmp.Diff(s1, s2, cmpopts.EquateEmpty())
 }
 
 func DiffDoubleStringPathSlice(s1, s2 [][]string) string {
