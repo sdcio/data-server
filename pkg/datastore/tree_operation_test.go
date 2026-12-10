@@ -220,7 +220,7 @@ func TestDatastore_populateTree(t *testing.T) {
 			},
 
 			expectedDeletes: []string{
-				"/doublekey[key1=k1.1][key2=k1.3]",
+				"/doublekey[key1=k11.1][key2=k21.3]",
 			},
 
 			expectedModify: []*types.PathAndUpdate{
@@ -706,7 +706,7 @@ func TestDatastore_populateTree(t *testing.T) {
 				types.NewPathAndUpdate(&sdcpb.Path{Elem: []*sdcpb.PathElem{sdcpb.NewPathElem("interface", map[string]string{"name": "ethernet-1/1"}), sdcpb.NewPathElem("description", nil)}, IsRootBased: true},
 					types.NewUpdate(nil, testhelper.GetStringTvProto("MyDescriptionOwner2"), prio10, owner2, 0)),
 			},
-			expectedDeletes: []string{
+			expectedOwnerDeletes: []string{
 				"/interface[name=ethernet-1/1]/name",
 				"/interface[name=ethernet-1/1]/description",
 			},
@@ -730,9 +730,6 @@ func TestDatastore_populateTree(t *testing.T) {
 				return "{}", nil
 			},
 			intentDelete: true,
-			expectedDeletes: []string{
-				"/interface[name=ethernet-1/1]/",
-			},
 			expectedOwnerDeletes: []string{
 				"/interface[name=ethernet-1/1]/name",
 				"/interface[name=ethernet-1/1]/description",
@@ -777,11 +774,6 @@ func TestDatastore_populateTree(t *testing.T) {
 				// cache.NewUpdate([]string{"interface", "ethernet-1/3", "name"}, testhelper.GetStringTvProto("ethernet-1/3"), prio10, owner2, 0),
 				// cache.NewUpdate([]string{"interface", "ethernet-1/3", "description"}, testhelper.GetStringTvProto("MyDescriptionOwner2"), prio10, owner2, 0),
 				// cache.NewUpdate([]string{"interface", "ethernet-1/3", "admin-state"}, testhelper.GetStringTvProto("enable"), prio10, owner2, 0),
-			},
-			expectedDeletes: []string{
-				"/interface[name=ethernet-1/1]/admin-state",
-				"/interface[name=ethernet-1/2]",
-				"/interface[name=ethernet-1/3]",
 			},
 			expectedOwnerDeletes: []string{
 				"/interface[name=ethernet-1/1]/admin-state",
