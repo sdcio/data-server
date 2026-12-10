@@ -33,7 +33,6 @@ import (
 	targettypes "github.com/sdcio/data-server/pkg/datastore/target/types"
 	"github.com/sdcio/data-server/pkg/datastore/types"
 	"github.com/sdcio/data-server/pkg/pool"
-	"github.com/sdcio/data-server/pkg/schema"
 	"github.com/sdcio/data-server/pkg/tree"
 	"github.com/sdcio/data-server/pkg/tree/processors"
 )
@@ -48,9 +47,9 @@ type Datastore struct {
 	sbiMutex sync.RWMutex
 	sbi      target.Target
 
-	// schema server client
-	// schemaClient sdcpb.SchemaServerClient
-	schemaClient schemaClient.SchemaClientBound
+	// schemaClient holds the pooled schema client until the datastore is
+	// deleted or discarded. Stop alone does not release it.
+	schemaClient *schemaClient.Handle
 
 	ctx context.Context
 	// stop cancel func
@@ -78,7 +77,7 @@ type Datastore struct {
 
 // New creates a new datastore, its schema server client and initializes the SBI target
 // func New(c *config.DatastoreConfig, schemaServer *config.RemoteSchemaServer) *Datastore {
-func New(ctx context.Context, c *config.DatastoreConfig, sc schema.Client, cc cache.Client, opts ...grpc.DialOption) (*Datastore, error) {
+func New(ctx context.Context, c *config.DatastoreConfig, registry *schemaClient.Registry, cc cache.Client, opts ...grpc.DialOption) (*Datastore, error) {
 
 	ctx, cancel := context.WithCancel(ctx)
 
@@ -97,10 +96,11 @@ func New(ctx context.Context, c *config.DatastoreConfig, sc schema.Client, cc ca
 		"sbi-port", c.SBI.Port,
 	)
 
-	scb := schemaClient.NewSchemaClientBound(c.Schema, sc)
-	tc := tree.NewTreeContext(scb, pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)))
+	schemaHandle := registry.GetOrCreate(c.Schema)
+	tc := tree.NewTreeContext(schemaHandle, pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)))
 	syncTreeRoot, err := tree.NewTreeRoot(ctx, tc)
 	if err != nil {
+		schemaHandle.Close()
 		cancel()
 		return nil, err
 	}
@@ -109,7 +109,7 @@ func New(ctx context.Context, c *config.DatastoreConfig, sc schema.Client, cc ca
 
 	ds := &Datastore{
 		config:           c,
-		schemaClient:     scb,
+		schemaClient:     schemaHandle,
 		ctx:              ctx,
 		cfn:              cancel,
 		cacheClient:      ccb,
@@ -126,6 +126,7 @@ func New(ctx context.Context, c *config.DatastoreConfig, sc schema.Client, cc ca
 	// this is a blocking call
 	if err := ds.initCache(ctx); err != nil {
 		cancel()
+		schemaHandle.Close()
 		return nil, err
 	}
 
@@ -241,10 +242,24 @@ func (d *Datastore) Config() *config.DatastoreConfig {
 
 func (d *Datastore) Delete(ctx context.Context) error {
 	err := d.cacheClient.InstanceDelete(ctx)
-	if errors.Is(err, sdccache.ErrorCacheInstanceNotFound) {
-		return nil
+	if err != nil && !errors.Is(err, sdccache.ErrorCacheInstanceNotFound) {
+		return err
 	}
-	return err
+	d.releaseSchema()
+	return nil
+}
+
+// Discard stops an unregistered datastore and releases its schema handle.
+// It leaves the cache intact, since another datastore may own that name.
+func (d *Datastore) Discard(ctx context.Context) error {
+	defer d.releaseSchema()
+	return d.Stop(ctx)
+}
+
+func (d *Datastore) releaseSchema() {
+	if d.schemaClient != nil {
+		d.schemaClient.Close()
+	}
 }
 
 func (d *Datastore) ConnectionState() *targettypes.TargetStatus {

@@ -59,7 +59,8 @@ func newOutcomeFixture(t *testing.T, stored ...storedIntent) *outcomeFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	scb := schemaClient.NewRegistry(sc).GetOrCreate(schema)
+	t.Cleanup(scb.Close)
 
 	storedIntents := make([]*tree_persist.Intent, 0, len(stored))
 	for _, si := range stored {
