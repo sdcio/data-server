@@ -222,9 +222,9 @@ func TestTransactionSet_PreviouslyApplied(t *testing.T) {
 			}
 
 			// Verify Updates
-			hasUpdates := len(resp.GetUpdate()) > 0
+			hasUpdates := len(resp.Update) > 0
 			if hasUpdates != tt.expectUpdates {
-				t.Errorf("Expected updates: %v, got: %v (count: %d)\nUpdates: %v", tt.expectUpdates, hasUpdates, len(resp.GetUpdate()), resp.GetUpdate())
+				t.Errorf("Expected updates: %v, got: %v (count: %d)\nUpdates: %v", tt.expectUpdates, hasUpdates, len(resp.Update), resp.Update)
 			}
 		})
 	}

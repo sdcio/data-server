@@ -23,7 +23,7 @@ require (
 	github.com/sdcio/cache v0.0.39
 	github.com/sdcio/logger v0.0.3
 	github.com/sdcio/schema-server v0.0.35
-	github.com/sdcio/sdc-protos v0.0.56
+	github.com/sdcio/sdc-protos v0.0.57-0.20261204154440-1688a01b8069
 	github.com/sdcio/yang-parser v0.0.12
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0

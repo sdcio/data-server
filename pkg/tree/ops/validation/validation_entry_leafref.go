@@ -8,6 +8,7 @@ import (
 	"github.com/sdcio/data-server/pkg/tree/api"
 	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/types"
+	"github.com/sdcio/logger"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 )
 
@@ -122,7 +123,7 @@ func navigateLeafRef(ctx context.Context, e api.Entry) ([]api.Entry, error) {
 		return nil, fmt.Errorf("error not a leafref %s", e.SdcpbPath())
 	}
 
-	lv := e.GetLeafVariants().GetHighestPrecedence(false, true, false)
+	lv := e.GetLeafVariants().GetRemaining()
 	if lv == nil {
 		return nil, fmt.Errorf("no leafvariant found")
 	}
@@ -142,7 +143,7 @@ func navigateLeafRef(ctx context.Context, e api.Entry) ([]api.Entry, error) {
 	var resultEntries []api.Entry
 
 	for _, e := range foundEntries {
-		r := e.GetLeafVariants().GetHighestPrecedence(false, true, false)
+		r := e.GetLeafVariants().GetRemaining()
 		if r == nil {
 			return nil, fmt.Errorf("no leafvariant found for entry %s", e.SdcpbPath())
 		}
@@ -194,11 +195,11 @@ func resolveLeafrefKeyPath(ctx context.Context, e api.Entry, keys map[string]*ty
 			return err
 		}
 
-		lvs := ops.GetHighestPrecedence(keyValue, false, false, false)
-		if lvs == nil {
+		lv := keyValue.GetLeafVariants().GetRemaining()
+		if lv == nil {
 			return fmt.Errorf("no leafentry found")
 		}
-		tv := lvs[0].Value()
+		tv := lv.Value()
 		keys[k].Value = tv.GetStringVal()
 		keys[k].DoNotResolve = true
 	}
@@ -219,47 +220,41 @@ func validateLeafRefs(ctx context.Context, e api.Entry, resultChan chan<- *types
 	if err != nil || len(entry) == 0 {
 		// check if the OptionalInstance (!require-instances [https://datatracker.ietf.org/doc/html/rfc7950#section-9.9.3])
 		if e.GetSchema().GetField().GetType().GetOptionalInstance() {
-			generateOptionalWarning(e, lref, resultChan)
+			generateOptionalWarning(ctx, e, lref, resultChan)
 			return
-		}
-		owner := "unknown"
-		highest := e.GetLeafVariants().GetHighestPrecedence(false, false, false)
-		if highest != nil {
-			owner = highest.Owner()
 		}
 
 		pathStr := e.SdcpbPath().ToXPath(false)
 		// if required, issue error
-		valRes := types.NewValidationResultEntry(owner, fmt.Errorf("missing leaf reference: failed resolving leafref %s for %s: %v", lref, pathStr, err), types.ValidationResultEntryTypeError)
-		resultChan <- valRes
+		sendToOwners(resultChan, leafOwners(e, e.GetLeafVariants().GetRemaining()), fmt.Errorf("missing leaf reference: failed resolving leafref %s for %s: %v", lref, pathStr, err), types.ValidationResultEntryTypeError)
 		return
 	}
 
 	// Only if the value remains, even after the SetIntent made it through, the LeafRef can be considered resolved.
 	if entry[0].ShouldDelete() {
-		lv := e.GetLeafVariants().GetHighestPrecedence(false, true, false)
+		lv := e.GetLeafVariants().GetRemaining()
 		if lv == nil {
 			return
 		}
 
 		// check if the OptionalInstance (!require-instances [https://datatracker.ietf.org/doc/html/rfc7950#section-9.9.3])
 		if e.GetSchema().GetField().GetType().GetOptionalInstance() {
-			generateOptionalWarning(e, lref, resultChan)
+			generateOptionalWarning(ctx, e, lref, resultChan)
 			return
 		}
 		// if required, issue error
-		resultChan <- types.NewValidationResultEntry(lv.Owner(), fmt.Errorf("missing leaf reference: failed resolving leafref %s for %s to path %s LeafVariant %v", lref, e.SdcpbPath().ToXPath(false), e.SdcpbPath().ToXPath(false), lv), types.ValidationResultEntryTypeError)
+		sendToOwners(resultChan, leafOwners(e, lv), fmt.Errorf("missing leaf reference: failed resolving leafref %s for %s to path %s LeafVariant %v", lref, e.SdcpbPath().ToXPath(false), e.SdcpbPath().ToXPath(false), lv), types.ValidationResultEntryTypeError)
 		return
 	}
 	stats.Add(types.StatTypeLeafRef, 1)
 }
 
-func generateOptionalWarning(s api.Entry, lref string, resultChan chan<- *types.ValidationResultEntry) {
-	lrefval := s.GetLeafVariants().GetHighestPrecedence(false, true, false)
+func generateOptionalWarning(ctx context.Context, s api.Entry, lref string, resultChan chan<- *types.ValidationResultEntry) {
+	lrefval := s.GetLeafVariants().GetRemaining()
 	if lrefval == nil {
-		resultChan <- types.NewValidationResultEntry("unknown", fmt.Errorf("no leafvariant found for entry %s", s.SdcpbPath()), types.ValidationResultEntryTypeError)
+		logger.FromContext(ctx).Error(ErrValidation, "optional leafref check skipped, no leafvariant found", "path", s.SdcpbPath().ToXPath(false))
 		return
 	}
 	tvVal := lrefval.Value()
-	resultChan <- types.NewValidationResultEntry(lrefval.Owner(), fmt.Errorf("leafref %s value %s unable to resolve non-mandatory reference %s", s.SdcpbPath().ToXPath(false), tvVal.ToString(), lref), types.ValidationResultEntryTypeWarning)
+	sendToOwners(resultChan, leafOwners(s, lrefval), fmt.Errorf("leafref %s value %s unable to resolve non-mandatory reference %s", s.SdcpbPath().ToXPath(false), tvVal.ToString(), lref), types.ValidationResultEntryTypeWarning)
 }

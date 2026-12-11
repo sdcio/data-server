@@ -319,29 +319,20 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 		return nil
 	}
 
-	// figure out the highest precedence LeafEntry
-	var highest *LeafEntry
-	// the second highests is the backup in case the highest is marked for deletion
-	// so this is not actually the second highest always, but the next candidate
-	var secondHighest *LeafEntry
+	// highest is the highest precedence LeafEntry; secondHighest is the highest
+	// precedence one without the delete flag, the fallback when highest is deleted.
+	var highest, secondHighest *LeafEntry
 	for _, e := range lv.les {
-		// first entry set result to it
-		// if it is not marked for deletion
-		if highest == nil {
+		if highest == nil || highest.Priority() > e.Priority() {
 			highest = e
+		}
+	}
+	for _, e := range lv.les {
+		if e == highest || e.GetDeleteFlag() {
 			continue
 		}
-		// on a result != nil that is then not marked for deletion
-		// start comparing priorities and choose the one with the
-		// higher prio (lower number)
-		if highest.Priority() > e.Priority() {
-			secondHighest = highest
-			highest = e
-		} else {
-			// check if the update is at least higher prio (lower number) then the secondHighest
-			if secondHighest == nil || secondHighest.Priority() > e.Priority() && !e.GetDeleteFlag() {
-				secondHighest = e
-			}
+		if secondHighest == nil || secondHighest.Priority() > e.Priority() {
+			secondHighest = e
 		}
 	}
 
@@ -368,12 +359,42 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 		return nil
 	}
 	// otherwise if the secondhighest is not marked for deletion return it
-	if secondHighest != nil && !checkExistsAndDeleteFlagSet(secondHighest) && checkNotOwner(secondHighest, treeconsts.RunningIntentName) {
+	if secondHighest != nil && !checkExistsAndDeleteFlagSet(secondHighest) && checkNotOwner(secondHighest, treeconsts.RunningIntentName) && !checkNotDefaultAllowedButIsDefaultOwner(secondHighest, includeDefaults) {
 		return secondHighest
 	}
 
 	// otherwise return nil
 	return nil
+}
+
+// GetRemaining returns the variant whose value the leaf holds after the pending
+// transaction, skipping variants being removed. A leaf that does not remain
+// yields its schema default, or nil. Otherwise it is the highest-precedence
+// variant without the delete flag (a remaining intent, else running), or, when
+// only orphan deletes keep the leaf, the highest orphan-deleted variant.
+func (lv *LeafVariants) GetRemaining() *LeafEntry {
+	if !lv.RemainsToExist() {
+		return lv.GetByOwner(treeconsts.DefaultsIntentName)
+	}
+	lv.lesMutex.RLock()
+	defer lv.lesMutex.RUnlock()
+	var remaining, orphaned *LeafEntry
+	for _, l := range lv.les {
+		switch {
+		case !l.GetDeleteFlag():
+			if remaining == nil || l.Priority() < remaining.Priority() {
+				remaining = l
+			}
+		case l.GetDeleteOnlyIntendedFlag():
+			if orphaned == nil || l.Priority() < orphaned.Priority() {
+				orphaned = l
+			}
+		}
+	}
+	if remaining == nil || (remaining.Owner() == treeconsts.DefaultsIntentName && orphaned != nil) {
+		return orphaned
+	}
+	return remaining
 }
 
 // highestIsUnequalRunning checks if the highest precedence LeafEntry is unequal to the running LeafEntry

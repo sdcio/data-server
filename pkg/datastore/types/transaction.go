@@ -65,7 +65,7 @@ func (t *Transaction) Confirm() error {
 	t.timerMutex.Lock()
 	defer t.timerMutex.Unlock()
 	if !t.armed {
-		return fmt.Errorf("transaction %s is not committed yet", t.transactionId)
+		return fmt.Errorf("%w: transaction %s is not committed yet", ErrTransactionNotCommitted, t.transactionId)
 	}
 	t.stopTimerLocked()
 	return nil
