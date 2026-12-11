@@ -30,7 +30,8 @@ type fakeRunningStore struct {
 	firstStarted     chan struct{}
 	firstStartedOnce sync.Once
 
-	calls atomic.Int32
+	calls      atomic.Int32
+	retryCalls atomic.Int32
 
 	mu          sync.Mutex
 	deletesSeen [][]*sdcpb.Path
@@ -71,6 +72,11 @@ func (f *fakeRunningStore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.
 func (f *fakeRunningStore) NewEmptyTree(ctx context.Context) (*tree.RootEntry, error) {
 	tc := tree.NewTreeContext(f.sc, f.vp)
 	return tree.NewTreeRoot(ctx, tc)
+}
+
+func (f *fakeRunningStore) RetryDriftRevert(context.Context) error {
+	f.retryCalls.Add(1)
+	return nil
 }
 
 // fakeSyncTarget implements SyncTarget with channels the test controls.
@@ -272,6 +278,10 @@ func (f *failAfterFirstNewEmptyTree) ApplyToRunning(ctx context.Context, d []*sd
 	return f.inner.ApplyToRunning(ctx, d, i)
 }
 
+func (f *failAfterFirstNewEmptyTree) RetryDriftRevert(ctx context.Context) error {
+	return f.inner.RetryDriftRevert(ctx)
+}
+
 func (f *failAfterFirstNewEmptyTree) NewEmptyTree(ctx context.Context) (*tree.RootEntry, error) {
 	if f.calls.Add(1) > 1 {
 		return nil, context.DeadlineExceeded
@@ -389,5 +399,29 @@ func TestStreamSync_ResubscribeReplacesSyncedPaths(t *testing.T) {
 	}
 	if !imported[2] {
 		t.Errorf("resync with device config must import it")
+	}
+}
+
+// TestSyncToRunning_EmptyTreeRetriesDriftRevert verifies that a commit without
+// changes skips ApplyToRunning but still asks the running store to retry an
+// unfinished drift revert, so a revert deferred during a quiet stream is not lost.
+func TestSyncToRunning_EmptyTreeRetriesDriftRevert(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	ss, _, store := newStreamSyncForTest(t, ctx, []string{"/interface"})
+
+	empty, err := store.NewEmptyTree(ctx)
+	if err != nil {
+		t.Fatalf("NewEmptyTree: %v", err)
+	}
+	if err := ss.syncToRunning(empty, nil, false); err != nil {
+		t.Fatalf("syncToRunning: %v", err)
+	}
+	if got := store.calls.Load(); got != 0 {
+		t.Errorf("ApplyToRunning called %d time(s); want 0 for an empty commit", got)
+	}
+	if got := store.retryCalls.Load(); got != 1 {
+		t.Errorf("RetryDriftRevert called %d time(s); want 1", got)
 	}
 }

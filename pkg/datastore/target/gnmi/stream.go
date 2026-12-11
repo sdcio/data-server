@@ -361,7 +361,7 @@ func (s *StreamSync) syncToRunning(syncTree *tree.RootEntry, replacePaths []*sdc
 		if errors.Is(err, ops.ErrorIntentNotPresent) {
 			if len(replacePaths) == 0 {
 				log.Info("sync no config changes")
-				return nil
+				return s.runningStore.RetryDriftRevert(s.ctx)
 			}
 			log.Info("sync found no config under the synced paths, clearing them in running")
 			return s.runningStore.ApplyToRunning(s.ctx, replacePaths, nil)

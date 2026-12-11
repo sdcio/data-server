@@ -174,6 +174,13 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 
 }
 
+func (d *Datastore) RetryDriftRevert(ctx context.Context) error {
+	if !d.driftRevert.Outstanding() {
+		return nil
+	}
+	return d.ApplyToRunning(ctx, nil, nil)
+}
+
 func (d *Datastore) NewEmptyTree(ctx context.Context) (*tree.RootEntry, error) {
 	tc := tree.NewTreeContext(d.schemaClient, d.taskPool)
 	newTree, err := tree.NewTreeRoot(ctx, tc)

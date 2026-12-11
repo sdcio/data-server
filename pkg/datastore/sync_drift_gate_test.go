@@ -284,6 +284,40 @@ func TestDriftRevertCoarseGate(t *testing.T) {
 		}
 	})
 
+	t.Run("retry drift revert is a no-op without an outstanding revert", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		sbi := mocktarget.NewMockTarget(ctrl)
+		sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Times(0)
+		ds := driftGateDatastore(t, ctrl, scb, driftGatePopulateRunning(t, ctx, scb, tp, driftGateDeviceWithDesc("wrong-on-device")), sbi, intent)
+		if err := ds.RetryDriftRevert(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("retry drift revert applies a revert deferred by a transaction", func(t *testing.T) {
+		drifted := driftGateDeviceWithDesc("wrong-on-device")
+
+		ctrl := gomock.NewController(t)
+		sbi := mocktarget.NewMockTarget(ctrl)
+		ds := driftGateDatastore(t, ctrl, scb, driftGatePopulateRunning(t, ctx, scb, tp, base), sbi, intent)
+
+		sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Times(0)
+		ds.dmutex.Lock()
+		err := ds.ApplyToRunning(ctx, []*sdcpb.Path{{}}, jsonImporter.NewJsonTreeImporter(drifted, consts.RunningIntentName, consts.RunningValuesPrio, false))
+		ds.dmutex.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
+		if err := ds.RetryDriftRevert(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if ds.driftRevert.Outstanding() {
+			t.Fatal("expected outstanding marker cleared after RetryDriftRevert")
+		}
+	})
+
 	t.Run("nil importer steady scoped refresh skips target", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		sbi := mocktarget.NewMockTarget(ctrl)
