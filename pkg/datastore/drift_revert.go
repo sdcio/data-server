@@ -18,18 +18,35 @@ import (
 	"github.com/sdcio/sdc-protos/tree_persist"
 )
 
+// errDriftRevertDeferred reports that a drift revert was skipped because a Northbound
+// Transaction (or another set-path holder) owns dmutex. The scopes stay pending for the next sync.
+var errDriftRevertDeferred = errors.New("drift revert deferred: datastore locked")
+
 // performChangedPathRevert reverts Drift within the given scopes. Without scopes the whole sync tree is checked.
+// It returns errDriftRevertDeferred without loading intents or touching the device while dmutex is held,
+// because the intent store and the device may then be mid-transaction.
 func (d *Datastore) performChangedPathRevert(ctx context.Context, syncRoot *tree.RootEntry, scopeSet *sdcpb.PathSet, revertSnapshot *tree.RootEntry) error {
 	log := logger.FromContext(ctx)
 
-	if ops.PathSetIsEmpty(scopeSet) || ops.ScopesCoverTree(scopeSet) {
+	fullTree := ops.PathSetIsEmpty(scopeSet) || ops.ScopesCoverTree(scopeSet)
+	if fullTree {
 		// Forget older scopes, so that a retry after a failure checks the whole tree as well.
 		d.driftRevert.Begin(nil)
+	} else {
+		d.driftRevert.Begin(scopeSet)
+	}
+
+	// Held from intent load through the device write, so a transaction cannot change the
+	// intent store between the snapshot and the apply.
+	if !d.dmutex.TryLock() {
+		return errDriftRevertDeferred
+	}
+	defer d.dmutex.Unlock()
+
+	if fullTree {
 		return d.performFullTreeRevert(ctx, syncRoot)
 	}
 	scopes := scopeSet.ToPathSlice()
-
-	d.driftRevert.Begin(scopeSet)
 
 	revertTree := revertSnapshot
 	var err error

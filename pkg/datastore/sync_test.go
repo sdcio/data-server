@@ -399,6 +399,7 @@ func TestApplyToRunning(t *testing.T) {
 				taskPool:      pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
 				cacheClient:   tt.cacheClientFunc(ctrl),
 				sbi:           tt.sbiFunc(ctrl),
+				dmutex:        &sync.Mutex{},
 			}
 
 			err := datastore.ApplyToRunning(ctx, tt.deletes, tt.importerFunc())
@@ -576,8 +577,9 @@ func TestPerformRevert_SkipsSouthboundApplyWhenDatastoreLocked(t *testing.T) {
 	t.Cleanup(f.dmutex.Unlock)
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Times(0)
 
-	if _, err := f.ds.performRevert(context.Background(), f.revertTree); !errors.Is(err, errDriftRevertDeferred) {
-		t.Fatalf("performRevert() error = %v, want errDriftRevertDeferred", err)
+	err := f.ds.performChangedPathRevert(context.Background(), f.revertTree, nil, nil)
+	if !errors.Is(err, errDriftRevertDeferred) {
+		t.Fatalf("performChangedPathRevert() error = %v, want %v", err, errDriftRevertDeferred)
 	}
 }
 
@@ -590,7 +592,7 @@ func TestPerformRevert_AppliesWhenDatastoreUnlocked(t *testing.T) {
 
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
 
-	if _, err := f.ds.performRevert(context.Background(), f.revertTree); err != nil {
-		t.Fatalf("performRevert() error = %v, want nil", err)
+	if err := f.ds.performChangedPathRevert(context.Background(), f.revertTree, nil, nil); err != nil {
+		t.Fatalf("performChangedPathRevert() error = %v, want nil", err)
 	}
 }

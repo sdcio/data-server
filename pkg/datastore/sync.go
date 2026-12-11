@@ -18,10 +18,6 @@ import (
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 )
 
-// errDriftRevertDeferred reports that a drift revert was not applied because another
-// set-path holder owns dmutex; the revert stays outstanding and is retried by a later sync.
-var errDriftRevertDeferred = errors.New("drift revert deferred: datastore locked")
-
 func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, importer importer.ImportConfigAdapter) error {
 
 	log := logger.FromContext(ctx)
@@ -161,6 +157,11 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 	// TODO: this should probably be executed in a separate goroutine
 	err = d.performChangedPathRevert(ctx, d.syncTree, scopes, revertSnapshot)
 	d.syncTreeMutex.RUnlock()
+	if errors.Is(err, errDriftRevertDeferred) {
+		log.V(logger.VDebug).Info("skipping revert after sync: datastore locked")
+		d.driftRevert.Fail()
+		return nil
+	}
 	// driftRevert outstanding marker: set on any incomplete revert (prep or target apply) so the
 	// next steady sync still enters drift revert when Running no longer changes; cleared only
 	// after revert succeeds or we determine no target apply is needed.
@@ -182,6 +183,8 @@ func (d *Datastore) NewEmptyTree(ctx context.Context) (*tree.RootEntry, error) {
 	return newTree, nil
 }
 
+// performRevert applies the intents to t and pushes the resulting difference to the device.
+// The caller must hold dmutex.
 func (d *Datastore) performRevert(ctx context.Context, t *tree.RootEntry) (performApply bool, err error) {
 	log := logger.FromContext(ctx)
 	_, err = d.LoadAllButRunningIntents(ctx, t)
@@ -214,15 +217,6 @@ func (d *Datastore) performRevert(ctx context.Context, t *tree.RootEntry) (perfo
 	if !performApply {
 		return false, nil
 	}
-
-	// Skip Sync Revert's Southbound apply while a Northbound Transaction
-	// (or another set-path holder) owns dmutex. Acting on this cycle's
-	// possibly mid-flight device snapshot would race the in-flight Set;
-	// the next sync cycle reevaluates with a fresh GET.
-	if !d.dmutex.TryLock() {
-		return false, errDriftRevertDeferred
-	}
-	defer d.dmutex.Unlock()
 
 	log.Info("reverting after sync")
 	resp, applyErr := d.applyIntent(ctx, adapter.NewEntryOutputAdapter(t.Entry))
