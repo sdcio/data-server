@@ -319,29 +319,20 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 		return nil
 	}
 
-	// figure out the highest precedence LeafEntry
-	var highest *LeafEntry
-	// the second highests is the backup in case the highest is marked for deletion
-	// so this is not actually the second highest always, but the next candidate
-	var secondHighest *LeafEntry
+	// highest is the highest precedence LeafEntry; secondHighest is the highest
+	// precedence one without the delete flag, the fallback when highest is deleted.
+	var highest, secondHighest *LeafEntry
 	for _, e := range lv.les {
-		// first entry set result to it
-		// if it is not marked for deletion
-		if highest == nil {
+		if highest == nil || highest.Priority() > e.Priority() {
 			highest = e
+		}
+	}
+	for _, e := range lv.les {
+		if e == highest || e.GetDeleteFlag() {
 			continue
 		}
-		// on a result != nil that is then not marked for deletion
-		// start comparing priorities and choose the one with the
-		// higher prio (lower number)
-		if highest.Priority() > e.Priority() {
-			secondHighest = highest
-			highest = e
-		} else {
-			// check if the update is at least higher prio (lower number) then the secondHighest
-			if secondHighest == nil || secondHighest.Priority() > e.Priority() && !e.GetDeleteFlag() {
-				secondHighest = e
-			}
+		if secondHighest == nil || secondHighest.Priority() > e.Priority() {
+			secondHighest = e
 		}
 	}
 

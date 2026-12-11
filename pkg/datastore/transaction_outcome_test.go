@@ -926,6 +926,36 @@ func TestTransactionSet_OrphanDeleteShadowingALowerIntentPushesTheLowerValue(t *
 	}
 }
 
+// The intents are stored lowest precedence first, so the orphans arrive after
+// the intent taking over; the takeover must not depend on that order.
+func TestTransactionSet_TwoOrphanDeletesShadowingALowerIntentPushTheLowerValue(t *testing.T) {
+	f := newOutcomeFixture(t,
+		storedIntent{name: "lower", priority: 30, doc: interfaceDoc("ethernet-1/1", "lower value")},
+		storedIntent{name: "orphaned-2", priority: 20, doc: interfaceDoc("ethernet-1/1", "second orphan value")},
+		storedIntent{name: "orphaned-1", priority: 10, doc: interfaceDoc("ethernet-1/1", "orphan value")},
+	)
+	f.withRunning(t, interfaceDoc("ethernet-1/1", "orphan value"))
+	var got deviceChange
+	f.recordSet(t, &got)
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned-1", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned-2", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+
+	intents := []*types.TransactionIntent{orphanDeleteIntent("orphaned-1", 10), orphanDeleteIntent("orphaned-2", 20)}
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, nil, time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, "orphaned-1", "orphaned-2")
+	if v := got.updates[ethernet11Description]; v != "lower value" {
+		t.Errorf("device got description %q, want the lower intent's value; change %+v", v, got)
+	}
+	if len(got.deletes) != 0 {
+		t.Errorf("device got deletes %q, want none", got.deletes)
+	}
+}
+
 // runningValue returns the value of the leaf at xpath in Running, or "".
 func (f *outcomeFixture) runningValue(t *testing.T, xpath string) string {
 	t.Helper()

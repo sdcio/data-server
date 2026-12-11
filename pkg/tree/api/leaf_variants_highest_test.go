@@ -51,6 +51,45 @@ func TestLeafVariants_GetHighestPrecedence_OrphanDelete(t *testing.T) {
 			variants:  []*LeafEntry{orphan("owner1", 10), intent("owner2", 20, types.NewUpdateInsertFlags()), def()},
 			wantOwner: "owner2",
 		},
+		{
+			name:      "two orphan deletes over a remaining intent yield the remaining intent",
+			variants:  []*LeafEntry{orphan("owner1", 10), orphan("owner2", 20), intent("owner3", 30, types.NewUpdateInsertFlags()), running(), def()},
+			wantOwner: "owner3",
+		},
+		{
+			name:      "two orphan deletes over a remaining intent, remaining first",
+			variants:  []*LeafEntry{intent("owner3", 30, types.NewUpdateInsertFlags()), orphan("owner2", 20), orphan("owner1", 10), running(), def()},
+			wantOwner: "owner3",
+		},
+		{
+			name:      "two orphan deletes over a remaining intent, lower orphan first",
+			variants:  []*LeafEntry{orphan("owner2", 20), orphan("owner1", 10), intent("owner3", 30, types.NewUpdateInsertFlags()), running(), def()},
+			wantOwner: "owner3",
+		},
+		{
+			name: "delete and orphan delete over a remaining intent yield the remaining intent",
+			variants: []*LeafEntry{
+				intent("owner1", 10, types.NewUpdateInsertFlags().SetDeleteFlag()),
+				orphan("owner2", 20),
+				intent("owner3", 30, types.NewUpdateInsertFlags()),
+				running(), def(),
+			},
+			wantOwner: "owner3",
+		},
+		{
+			name: "two deletes over a remaining intent yield the remaining intent",
+			variants: []*LeafEntry{
+				intent("owner1", 10, types.NewUpdateInsertFlags().SetDeleteFlag()),
+				intent("owner2", 20, types.NewUpdateInsertFlags().SetDeleteFlag()),
+				intent("owner3", 30, types.NewUpdateInsertFlags()),
+				running(), def(),
+			},
+			wantOwner: "owner3",
+		},
+		{
+			name:     "two orphan deletes over running yield no device change",
+			variants: []*LeafEntry{orphan("owner1", 10), orphan("owner2", 20), running(), def()},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
