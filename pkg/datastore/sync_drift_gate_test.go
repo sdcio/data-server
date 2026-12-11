@@ -284,6 +284,26 @@ func TestDriftRevertCoarseGate(t *testing.T) {
 		}
 	})
 
+	t.Run("scoped revert does not hold the sync tree lock during the device write", func(t *testing.T) {
+		drifted := driftGateDeviceWithDesc("wrong-on-device")
+
+		ctrl := gomock.NewController(t)
+		sbi := mocktarget.NewMockTarget(ctrl)
+		ds := driftGateDatastore(t, ctrl, scb, driftGatePopulateRunning(t, ctx, scb, tp, base), sbi, intent)
+		sbi.EXPECT().Set(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, targettypes.TargetSource) (*sdcpb.SetDataResponse, error) {
+			if !ds.syncTreeMutex.TryLock() {
+				t.Error("syncTreeMutex is held during the revert's device write")
+				return &sdcpb.SetDataResponse{}, nil
+			}
+			ds.syncTreeMutex.Unlock()
+			return &sdcpb.SetDataResponse{}, nil
+		}).Times(1)
+
+		if err := ds.ApplyToRunning(ctx, []*sdcpb.Path{{}}, jsonImporter.NewJsonTreeImporter(drifted, consts.RunningIntentName, consts.RunningValuesPrio, false)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("retry drift revert is a no-op without an outstanding revert", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		sbi := mocktarget.NewMockTarget(ctrl)

@@ -577,7 +577,7 @@ func TestPerformRevert_SkipsSouthboundApplyWhenDatastoreLocked(t *testing.T) {
 	t.Cleanup(f.dmutex.Unlock)
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Times(0)
 
-	err := f.ds.performChangedPathRevert(context.Background(), f.revertTree, nil, nil)
+	err := f.ds.performChangedPathRevert(context.Background(), nil, nil)
 	if !errors.Is(err, errDriftRevertDeferred) {
 		t.Fatalf("performChangedPathRevert() error = %v, want %v", err, errDriftRevertDeferred)
 	}
@@ -592,7 +592,30 @@ func TestPerformRevert_AppliesWhenDatastoreUnlocked(t *testing.T) {
 
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
 
-	if err := f.ds.performChangedPathRevert(context.Background(), f.revertTree, nil, nil); err != nil {
+	if err := f.ds.performChangedPathRevert(context.Background(), nil, nil); err != nil {
+		t.Fatalf("performChangedPathRevert() error = %v, want nil", err)
+	}
+}
+
+// TestPerformChangedPathRevert_DeviceWriteDoesNotHoldSyncTreeLock verifies that the full tree
+// revert releases syncTreeMutex before the device write, so writing the result back to Running
+// under dmutex follows the Transaction lock order instead of waiting on the revert's own lock.
+func TestPerformChangedPathRevert_DeviceWriteDoesNotHoldSyncTreeLock(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	f := newPerformRevertFixture(t, ctrl)
+
+	f.sbi.EXPECT().
+		Set(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(context.Context, any) (*sdcpb.SetDataResponse, error) {
+			if !f.ds.syncTreeMutex.TryLock() {
+				t.Error("syncTreeMutex is held during the revert's device write")
+				return &sdcpb.SetDataResponse{}, nil
+			}
+			f.ds.syncTreeMutex.Unlock()
+			return &sdcpb.SetDataResponse{}, nil
+		}).Times(1)
+
+	if err := f.ds.performChangedPathRevert(context.Background(), nil, nil); err != nil {
 		t.Fatalf("performChangedPathRevert() error = %v, want nil", err)
 	}
 }

@@ -149,14 +149,11 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 		return nil
 	}
 
-	// Hold the write lock only for the mutate. Copy under a read lock so the
-	// snapshot stays consistent without blocking other readers for the copy.
+	// Hold the write lock only for the mutate; the revert takes the locks it needs itself.
 	releaseWriteLock()
 
-	d.syncTreeMutex.RLock()
 	// TODO: this should probably be executed in a separate goroutine
-	err = d.performChangedPathRevert(ctx, d.syncTree, scopes, revertSnapshot)
-	d.syncTreeMutex.RUnlock()
+	err = d.performChangedPathRevert(ctx, scopes, revertSnapshot)
 	if errors.Is(err, errDriftRevertDeferred) {
 		log.V(logger.VDebug).Info("skipping revert after sync: datastore locked")
 		d.driftRevert.Fail()

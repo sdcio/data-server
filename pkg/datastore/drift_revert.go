@@ -25,7 +25,9 @@ var errDriftRevertDeferred = errors.New("drift revert deferred: datastore locked
 // performChangedPathRevert reverts Drift within the given scopes. Without scopes the whole sync tree is checked.
 // It returns errDriftRevertDeferred without loading intents or touching the device while dmutex is held,
 // because the intent store and the device may then be mid-transaction.
-func (d *Datastore) performChangedPathRevert(ctx context.Context, syncRoot *tree.RootEntry, scopeSet *sdcpb.PathSet, revertSnapshot *tree.RootEntry) error {
+// The caller must not hold syncTreeMutex: locks are taken in Transaction order, dmutex before
+// syncTreeMutex, and syncTreeMutex is released again before the device write.
+func (d *Datastore) performChangedPathRevert(ctx context.Context, scopeSet *sdcpb.PathSet, revertSnapshot *tree.RootEntry) error {
 	log := logger.FromContext(ctx)
 
 	fullTree := ops.PathSetIsEmpty(scopeSet) || ops.ScopesCoverTree(scopeSet)
@@ -43,18 +45,17 @@ func (d *Datastore) performChangedPathRevert(ctx context.Context, syncRoot *tree
 	}
 	defer d.dmutex.Unlock()
 
-	if fullTree {
-		return d.performFullTreeRevert(ctx, syncRoot)
+	var scopes []*sdcpb.Path
+	if !fullTree {
+		scopes = scopeSet.ToPathSlice()
 	}
-	scopes := scopeSet.ToPathSlice()
-
-	revertTree := revertSnapshot
-	var err error
-	if revertTree == nil {
-		revertTree, err = buildPartialRevertTree(ctx, syncRoot, scopes)
-		if err != nil {
-			return err
-		}
+	revertTree, err := d.snapshotRevertTree(ctx, scopes, revertSnapshot)
+	if err != nil {
+		return err
+	}
+	if fullTree {
+		_, err = d.performRevert(ctx, revertTree)
+		return err
 	}
 
 	if err := d.loadIntentsForScopes(ctx, revertTree, scopes); err != nil {
@@ -89,13 +90,19 @@ func (d *Datastore) performChangedPathRevert(ctx context.Context, syncRoot *tree
 	return nil
 }
 
-func (d *Datastore) performFullTreeRevert(ctx context.Context, syncRoot *tree.RootEntry) error {
-	syncTreeCopy, err := syncRoot.DeepCopy(ctx)
-	if err != nil {
-		return err
+// snapshotRevertTree returns the Running state the revert compares against: a copy of the whole
+// sync tree without scopes, otherwise revertSnapshot or a copy of the scopes. It holds syncTreeMutex
+// only for the copy.
+func (d *Datastore) snapshotRevertTree(ctx context.Context, scopes []*sdcpb.Path, revertSnapshot *tree.RootEntry) (*tree.RootEntry, error) {
+	if len(scopes) > 0 && revertSnapshot != nil {
+		return revertSnapshot, nil
 	}
-	_, err = d.performRevert(ctx, syncTreeCopy)
-	return err
+	d.syncTreeMutex.RLock()
+	defer d.syncTreeMutex.RUnlock()
+	if len(scopes) == 0 {
+		return d.syncTree.DeepCopy(ctx)
+	}
+	return buildPartialRevertTree(ctx, d.syncTree, scopes)
 }
 
 func buildPartialRevertTree(ctx context.Context, syncRoot *tree.RootEntry, scopes []*sdcpb.Path) (*tree.RootEntry, error) {
