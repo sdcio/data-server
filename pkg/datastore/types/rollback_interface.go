@@ -5,5 +5,5 @@ import (
 )
 
 type RollbackInterface interface {
-	TransactionRollback(ctx context.Context, transaction *Transaction, dryRun bool) (*TransactionResult, error)
+	TransactionRollback(ctx context.Context, transaction *Transaction, dryRun bool) error
 }

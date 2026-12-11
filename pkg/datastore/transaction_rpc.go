@@ -79,10 +79,8 @@ func (d *Datastore) SdcpbTransactionIntentToInternalTI(ctx context.Context, req 
 
 // replaceIntent applies the replace intent of transaction, replacing the whole
 // device configuration with its content; with dryRun set it only validates.
-// Its outcome is recorded in result under consts.ReplaceIntentName. Failures
-// follow the contract of lowlevelTransactionSet; on success the outcome stays
-// unclassified, since the rest of the transaction decides it.
-func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transaction, result *types.TransactionResult, dryRun bool) (*types.TransactionResult, error) {
+// Its findings and device warnings are reported on the replace intent.
+func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transaction, outcome *transactionOutcome, dryRun bool) error {
 	log := logger.FromContext(ctx).WithValues("transaction-type", "replace")
 	ctx = logger.IntoContext(ctx, log)
 
@@ -92,17 +90,17 @@ func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transa
 	// create a new TreeRoot to collect validate and hand to SBI.Set()
 	root, err := tree.NewTreeRoot(ctx, tc)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// store the actual / old running in the transaction
 	runningProto, err := d.cacheClient.IntentGet(ctx, consts.RunningIntentName)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	_, err = root.ImportConfig(ctx, nil, treeproto.NewProtoTreeImporter(runningProto), treetypes.NewUpdateInsertFlags(), d.taskPool)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// creat a InsertFlags struct with the New flag set.
@@ -112,13 +110,13 @@ func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transa
 	// add all the replace transaction updates with the New flag set
 	err = root.AddUpdatesRecursive(ctx, transaction.GetReplace().GetUpdates(), flagNew)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	log.V(logger.VDebug).Info("transaction finish tree insertion phase")
 	err = root.FinishInsertionPhase(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// log the tree in trace level, making it a func call to spare overhead in lower log levels.
@@ -127,19 +125,15 @@ func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transa
 	// perform validation
 	validationResult, validationStats := validation.Validate(ctx, root.Entry, d.config.Validation, d.taskPool)
 
-	for name := range transaction.GetNewIntents() {
-		result.EnsureIntent(name)
-	}
-	ir := result.EnsureIntent(consts.ReplaceIntentName)
 	isReplace := func(owner string) bool { return owner == consts.ReplaceIntentName }
-	if err := recordValidation(result, validationResult, isReplace); err != nil {
-		return result, err
+	if err := outcome.validated(validationResult, isReplace); err != nil {
+		return err
 	}
 
 	log.Info("transaction validation passed", "transaction-id", transaction.GetTransactionId(), "stats", validationStats.String())
 
 	if dryRun {
-		return result, nil
+		return nil
 	}
 
 	// we use the TargetSourceReplace, that adjustes the tree results in a way
@@ -147,15 +141,14 @@ func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transa
 	replaceRoot := types.NewTargetSourceReplace(adapter.NewEntryOutputAdapter(root.Entry))
 
 	// apply the resulting config to the device
-	dataResp, err := d.applyIntent(ctx, replaceRoot)
+	warnings, err := outcome.applyToDevice(func() (*sdcpb.SetDataResponse, error) {
+		return d.applyIntent(ctx, replaceRoot)
+	})
 	if err != nil {
-		if isRequestLevelDeviceError(err) {
-			return nil, err
-		}
-		result.FailDevice(err)
-		return result, err
+		return err
 	}
-	ir.Warnings = append(ir.Warnings, dataResp.GetWarnings()...)
+	ir := outcome.result.Intents[consts.ReplaceIntentName]
+	ir.Warnings = append(ir.Warnings, warnings...)
 
 	log.Info("transaction applied")
 
@@ -166,12 +159,10 @@ func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transa
 	// OPTIMISTIC WRITEBACK TO RUNNING / syncTree
 	err = d.writeBackSyncTree(ctx, updates, deletes)
 	if err != nil {
-		err = fmt.Errorf("failed writing back running: %w", err)
-		result.AbortAfterDeviceSet(err)
-		return result, err
+		return fmt.Errorf("failed writing back running: %w", err)
 	}
 
-	return result, nil
+	return nil
 }
 
 func (d *Datastore) LoadAllButRunningIntents(ctx context.Context, root *tree.RootEntry) ([]string, error) {
@@ -203,27 +194,24 @@ func (d *Datastore) LoadAllButRunningIntents(ctx context.Context, root *tree.Roo
 	return intentNames, nil
 }
 
-// lowlevelTransactionSet applies the new intents of transaction and returns
-// result with every intent classified; outcomes already in result are
-// classified with them. A validation failure, a device rejection and a failure
-// to write the stores after the device set return the FAILED result together
-// with the causing error (ErrValidation for validation). An error without a
-// result means the transaction produced no outcome, e.g. the target is not
-// connected. When the computed updates and deletes are both empty, the device
+// lowlevelTransactionSet applies the new intents of transaction, recording
+// their findings, the computed updates and deletes and the device warnings in
+// outcome. When the computed updates and deletes are both empty, the device
 // set is skipped and the stores are written without a southbound connection.
-func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *types.Transaction, result *types.TransactionResult, dryRun bool) (*types.TransactionResult, error) {
+func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *types.Transaction, outcome *transactionOutcome, dryRun bool) error {
 	log := logger.FromContext(ctx)
+	result := outcome.result
 	// create a new TreeRoot
 	d.syncTreeMutex.RLock()
 	root, err := d.syncTree.DeepCopy(ctx)
 	d.syncTreeMutex.RUnlock()
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	_, err = d.LoadAllButRunningIntents(ctx, root)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// create a flags attribute
@@ -245,7 +233,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 
 		err := ownerDeleteMarker.Run(root.Entry, d.taskPool)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		// clear the owners existing explicit delete entries, retrieving the old entries for storing in the transaction for possible rollback
@@ -259,7 +247,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		// store the old intent content in the transaction as the old intent.
 		err = transaction.AddIntentContent(intent.GetName(), types.TransactionIntentOld, priority, oldIntentContent, oldExplicitDeletes)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		if !intent.GetDeleteFlag() {
@@ -272,7 +260,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 			// add the content to the Tree
 			err = root.AddUpdatesRecursive(ctx, intent.GetUpdates(), flag)
 			if err != nil {
-				return nil, err
+				return err
 			}
 
 			// add the explicit delete entries
@@ -293,7 +281,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 	// FinishInsertion Phase
 	err = root.FinishInsertionPhase(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	log.V(logger.VTrace).Info("populated tree", "tree", root.String())
@@ -303,27 +291,24 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 
 	log.V(logger.VDebug).Info("transaction validation stats", "transaction-id", transaction.GetTransactionId(), "stats", validationStats.String())
 
-	for name := range transaction.GetNewIntents() {
-		result.EnsureIntent(name)
-	}
 	inRequest := func(owner string) bool {
 		_, ok := transaction.GetNewIntents()[owner]
 		return ok
 	}
-	validationErr := recordValidation(result, validationResult, inRequest)
+	validationErr := outcome.validated(validationResult, inRequest)
 
 	// retrieve the data that is meant to be send southbound (towards the device)
 	updates := root.GetHighestPrecedence(true)
 	deletes, err := root.GetDeletes()
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// convert updates from cache.Update to sdcpb.Update
 	// adding them to the response
 	result.Update, err = updateToSdcpbUpdate(updates)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	// add all the deletes to the setDataReq
@@ -332,7 +317,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 	}
 
 	if validationErr != nil {
-		return result, validationErr
+		return validationErr
 	}
 
 	log.Info("transaction validation passed")
@@ -340,20 +325,21 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 	// if it is a dry run, return now, skipping updating the device or the cache
 	if dryRun {
 		log.Info("transaction dry-run was successful")
-		result.Succeed()
-		return result, nil
+		return nil
 	}
 
+	var set func() (*sdcpb.SetDataResponse, error)
 	if len(updates) > 0 || len(deletes) > 0 {
-		dataResp, err := d.applyIntent(ctx, adapter.NewEntryOutputAdapter(root.Entry))
-		if err != nil {
-			if isRequestLevelDeviceError(err) {
-				return nil, err
-			}
-			result.FailDevice(err)
-			return result, err
+		set = func() (*sdcpb.SetDataResponse, error) {
+			return d.applyIntent(ctx, adapter.NewEntryOutputAdapter(root.Entry))
 		}
-		result.Warnings = append(result.Warnings, dataResp.GetWarnings()...)
+	}
+	warnings, err := outcome.applyToDevice(set)
+	if err != nil {
+		return err
+	}
+	result.Warnings = append(result.Warnings, warnings...)
+	if set != nil {
 		log.Info("transaction applied")
 	} else {
 		log.Info("transaction has no device change, skipping the device set")
@@ -367,12 +353,6 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 	updStrSl := treetypes.Map(updates.ToUpdateSlice(), func(u *treetypes.Update) string { return u.String() })
 	log.V(logger.VTrace).Info("generated updates", "updates", strings.Join(updStrSl, "\n"))
 	log.V(logger.VTrace).Info("generated deletes", "deletes", strings.Join(deletes.SdcpbPaths().ToXPathSlice(), "\n"))
-
-	// abort reports a failure to write the stores after the device accepted the set.
-	abort := func(err error) (*types.TransactionResult, error) {
-		result.AbortAfterDeviceSet(err)
-		return result, err
-	}
 
 	for _, intent := range transaction.GetNewIntents() {
 		log := log.WithValues("intent", intent.GetName())
@@ -392,60 +372,33 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		case errors.Is(err, ops.ErrorIntentNotPresent):
 			err = d.cacheClient.IntentDelete(ctx, intent.GetName(), intent.GetDeleteIgnoreNonExisting())
 			if err != nil {
-				return abort(fmt.Errorf("failed deleting intent %s from the intended store for %s: %w", intent.GetName(), d.Name(), err))
+				return fmt.Errorf("failed deleting intent %s from the intended store for %s: %w", intent.GetName(), d.Name(), err)
 			}
 			log.V(logger.VDebug).Info("delete intent from cache")
 			continue
 		case err != nil:
-			return abort(fmt.Errorf("failed exporting intent %s for the intended store for %s: %w", intent.GetName(), d.Name(), err))
+			return fmt.Errorf("failed exporting intent %s for the intended store for %s: %w", intent.GetName(), d.Name(), err)
 		}
 		err = d.cacheClient.IntentModify(ctx, protoIntent)
 		if err != nil {
-			return abort(fmt.Errorf("failed updating intent %s in the intended store for %s: %w", intent.GetName(), d.Name(), err))
+			return fmt.Errorf("failed updating intent %s in the intended store for %s: %w", intent.GetName(), d.Name(), err)
 		}
 	}
 
 	// OPTIMISTIC WRITEBACK TO RUNNING / syncTree
 	err = d.writeBackSyncTree(ctx, updates, deletes)
 	if err != nil {
-		return abort(fmt.Errorf("failed writing back running: %w", err))
+		return fmt.Errorf("failed writing back running: %w", err)
 	}
 
 	log.Info("transaction completed")
-
-	result.Succeed()
-	return result, nil
-}
-
-// recordValidation puts the findings of every owner that reported accepts on
-// that owner's outcome in result. Other owners are outside the request and not
-// reported; their errors only abort the reported intents, their warnings are
-// dropped. If validation found errors, result is classified and ErrValidation
-// is returned.
-func recordValidation(result *types.TransactionResult, validationResult treetypes.ValidationResults, reported func(owner string) bool) error {
-	var failedOutside []string
-	for owner, ownerValidationResult := range validationResult {
-		if !reported(owner) {
-			if len(ownerValidationResult.Errors()) > 0 {
-				failedOutside = append(failedOutside, owner)
-			}
-			continue
-		}
-		ir := result.EnsureIntent(owner)
-		ir.Warnings = ownerValidationResult.WarningsString()
-		ir.Errors = ownerValidationResult.ErrorsString()
-	}
-	if !validationResult.HasErrors() {
-		return nil
-	}
-	result.FailValidation(failedOutside)
-	return ErrValidation
+	return nil
 }
 
 // isRequestLevelDeviceError reports whether a failed device set is a request-level
 // condition rather than a device rejection: the target is not connected, or
-// its datastore stayed locked by another session. Such errors answer the
-// transaction without a result.
+// its datastore stayed locked by another session. Before the commit, such
+// errors answer the transaction without a result.
 func isRequestLevelDeviceError(err error) bool {
 	return errors.Is(err, targettypes.ErrNotConnected) || errors.Is(err, targettypes.ErrDeviceLocked)
 }
@@ -502,8 +455,7 @@ func (d *Datastore) writeBackSyncTree(ctx context.Context, updates api.LeafVaria
 // like any other intent. A failed transaction (validation, device rejection,
 // store write after the device set) answers with a FAILED result and a nil
 // error; it is not committed and awaits no confirm. An error means the
-// transaction did not produce a result. Once the replace intent reached the
-// device, every later error aborts all intents instead.
+// transaction did not produce a result.
 func (d *Datastore) TransactionSet(ctx context.Context, transactionId string, transactionIntents []*types.TransactionIntent, replaceIntent *types.TransactionIntent, transactionTimeout time.Duration, dryRun bool) (*types.TransactionResult, error) {
 	log := logger.FromContext(ctx)
 	var err error
@@ -553,7 +505,7 @@ func (d *Datastore) TransactionSet(ctx context.Context, transactionId string, tr
 		}
 		result := types.NewTransactionResult()
 		result.Warnings = append(result.Warnings, "no intents provided")
-		result.Succeed()
+		result.Status = types.TransactionStatusSuccess
 		return result, nil
 	}
 
@@ -580,26 +532,18 @@ func (d *Datastore) TransactionSet(ctx context.Context, transactionId string, tr
 }
 
 // applyTransaction applies the replace intent of transaction, if any, and then
-// its new intents, which build on the replace outcome. It follows the contract
-// of lowlevelTransactionSet, except that once the replace intent reached the
-// device every error comes with a result that aborts all intents.
+// its new intents, which build on the replace outcome, and returns the
+// classified outcome (see transactionOutcome.finish).
 func (d *Datastore) applyTransaction(ctx context.Context, transaction *types.Transaction, dryRun bool) (*types.TransactionResult, error) {
-	result := types.NewTransactionResult()
-	if transaction.GetReplace() == nil {
-		return d.lowlevelTransactionSet(ctx, transaction, result, dryRun)
+	outcome := newTransactionOutcome(transaction)
+	var err error
+	if transaction.GetReplace() != nil {
+		err = d.replaceIntent(ctx, transaction, outcome, dryRun)
 	}
-
-	result, err := d.replaceIntent(ctx, transaction, result, dryRun)
-	if err != nil {
-		return result, err
+	if err == nil {
+		err = d.lowlevelTransactionSet(ctx, transaction, outcome, dryRun)
 	}
-
-	lowlevelResult, err := d.lowlevelTransactionSet(ctx, transaction, result, dryRun)
-	if err != nil && lowlevelResult == nil && !dryRun {
-		result.AbortAfterDeviceSet(err)
-		return result, err
-	}
-	return lowlevelResult, err
+	return outcome.finish(err)
 }
 
 // commitTransaction starts the auto rollback timer of the transaction and keeps it registered,
