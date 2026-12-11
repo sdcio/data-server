@@ -3,6 +3,7 @@ package datastore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
@@ -575,8 +576,8 @@ func TestPerformRevert_SkipsSouthboundApplyWhenDatastoreLocked(t *testing.T) {
 	t.Cleanup(f.dmutex.Unlock)
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Times(0)
 
-	if _, err := f.ds.performRevert(context.Background(), f.revertTree); err != nil {
-		t.Fatalf("performRevert() error = %v, want nil (skip when locked)", err)
+	if _, err := f.ds.performRevert(context.Background(), f.revertTree); !errors.Is(err, errDriftRevertDeferred) {
+		t.Fatalf("performRevert() error = %v, want errDriftRevertDeferred", err)
 	}
 }
 

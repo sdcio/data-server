@@ -18,6 +18,10 @@ import (
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 )
 
+// errDriftRevertDeferred reports that a drift revert was not applied because another
+// set-path holder owns dmutex; the revert stays outstanding and is retried by a later sync.
+var errDriftRevertDeferred = errors.New("drift revert deferred: datastore locked")
+
 func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, importer importer.ImportConfigAdapter) error {
 
 	log := logger.FromContext(ctx)
@@ -149,6 +153,11 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 	// perform the revert operation to apply changes to the device
 	// TODO: this should probably be executed in a separate goroutine
 	performApply, revertErr := d.performRevert(ctx, syncTreeCopy)
+	if errors.Is(revertErr, errDriftRevertDeferred) {
+		log.V(logger.VDebug).Info("skipping revert after sync: datastore locked")
+		d.outstandingDriftRevert.Store(true)
+		return nil
+	}
 	// outstandingDriftRevert: set on any incomplete revert (prep or target apply) so the
 	// next steady sync still enters drift revert when Running no longer changes; cleared only
 	// after revert succeeds or we determine no target apply is needed.
@@ -215,8 +224,7 @@ func (d *Datastore) performRevert(ctx context.Context, t *tree.RootEntry) (perfo
 	// possibly mid-flight device snapshot would race the in-flight Set;
 	// the next sync cycle reevaluates with a fresh GET.
 	if !d.dmutex.TryLock() {
-		log.V(logger.VDebug).Info("skipping revert after sync: datastore locked")
-		return false, nil
+		return false, errDriftRevertDeferred
 	}
 	defer d.dmutex.Unlock()
 

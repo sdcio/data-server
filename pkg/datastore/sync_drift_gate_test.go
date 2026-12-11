@@ -214,6 +214,32 @@ func TestDriftRevertCoarseGate(t *testing.T) {
 		}
 	})
 
+	t.Run("revert deferred by a held datastore lock retries on next steady sync", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		sbi := mocktarget.NewMockTarget(ctrl)
+		sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
+
+		drifted := driftGateDeviceWithDesc("wrong-on-device")
+
+		ds := driftGateDatastore(t, ctrl, scb, driftGatePopulateRunning(t, ctx, scb, tp, base), sbi, intent)
+		ds.dmutex.Lock()
+		err := ds.ApplyToRunning(ctx, []*sdcpb.Path{{}}, jsonImporter.NewJsonTreeImporter(drifted, consts.RunningIntentName, consts.RunningValuesPrio, false))
+		ds.dmutex.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ds.outstandingDriftRevert.Load() {
+			t.Fatal("expected outstanding drift revert after revert deferred by held dmutex")
+		}
+		// Steady device state (still wrong vs intent) but no further Running change.
+		if err := ds.ApplyToRunning(ctx, []*sdcpb.Path{{}}, jsonImporter.NewJsonTreeImporter(drifted, consts.RunningIntentName, consts.RunningValuesPrio, false)); err != nil {
+			t.Fatal(err)
+		}
+		if ds.outstandingDriftRevert.Load() {
+			t.Fatal("expected outstanding marker cleared after successful retry")
+		}
+	})
+
 	t.Run("concurrent syncs do not drop outstanding marker on failure", func(t *testing.T) {
 		var calls atomic.Int32
 		ctrl := gomock.NewController(t)
