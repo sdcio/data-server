@@ -368,7 +368,7 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 		return nil
 	}
 	// otherwise if the secondhighest is not marked for deletion return it
-	if secondHighest != nil && !checkExistsAndDeleteFlagSet(secondHighest) && checkNotOwner(secondHighest, treeconsts.RunningIntentName) {
+	if secondHighest != nil && !checkExistsAndDeleteFlagSet(secondHighest) && checkNotOwner(secondHighest, treeconsts.RunningIntentName) && !checkNotDefaultAllowedButIsDefaultOwner(secondHighest, includeDefaults) {
 		return secondHighest
 	}
 

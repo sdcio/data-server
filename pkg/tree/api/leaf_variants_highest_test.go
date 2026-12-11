@@ -1,0 +1,71 @@
+package api
+
+import (
+	"testing"
+
+	. "github.com/sdcio/data-server/pkg/tree/consts"
+	"github.com/sdcio/data-server/pkg/tree/types"
+	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
+)
+
+func TestLeafVariants_GetHighestPrecedence_OrphanDelete(t *testing.T) {
+	intent := func(owner string, prio int32, flags *types.UpdateInsertFlags) *LeafEntry {
+		return NewLeafEntry(types.NewUpdate(&mockUpdateParent{}, &sdcpb.TypedValue{}, prio, owner, 0), flags, nil)
+	}
+	orphan := func(owner string, prio int32) *LeafEntry {
+		return intent(owner, prio, types.NewUpdateInsertFlags().SetDeleteOnlyUpdatedFlag())
+	}
+	def := func() *LeafEntry {
+		return intent(DefaultsIntentName, DefaultValuesPrio, types.NewUpdateInsertFlags())
+	}
+	running := func() *LeafEntry {
+		return intent(RunningIntentName, RunningValuesPrio, types.NewUpdateInsertFlags())
+	}
+
+	tests := []struct {
+		name            string
+		variants        []*LeafEntry
+		includeDefaults bool
+		wantOwner       string
+	}{
+		{
+			name:     "orphan delete over default without running yields no device change",
+			variants: []*LeafEntry{orphan("owner1", 10), def()},
+		},
+		{
+			name:     "orphan delete over default without running, default first",
+			variants: []*LeafEntry{def(), orphan("owner1", 10)},
+		},
+		{
+			name:     "orphan delete over running and default yields no device change",
+			variants: []*LeafEntry{orphan("owner1", 10), running(), def()},
+		},
+		{
+			name:            "orphan delete over default with defaults included yields the default",
+			variants:        []*LeafEntry{orphan("owner1", 10), def()},
+			includeDefaults: true,
+			wantOwner:       DefaultsIntentName,
+		},
+		{
+			name:      "orphan delete over a remaining intent yields the remaining intent",
+			variants:  []*LeafEntry{orphan("owner1", 10), intent("owner2", 20, types.NewUpdateInsertFlags()), def()},
+			wantOwner: "owner2",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lv := &LeafVariants{les: make(LeafVariantSlice, 0)}
+			for _, v := range tt.variants {
+				lv.Add(v)
+			}
+			got := lv.GetHighestPrecedence(true, tt.includeDefaults, false)
+			gotOwner := ""
+			if got != nil {
+				gotOwner = got.Owner()
+			}
+			if gotOwner != tt.wantOwner {
+				t.Errorf("GetHighestPrecedence() owner = %q, want %q", gotOwner, tt.wantOwner)
+			}
+		})
+	}
+}

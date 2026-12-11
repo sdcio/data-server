@@ -965,6 +965,20 @@ func TestTransactionSet_UnclaimedOrphanDeleteLeavesItsValuesInRunning(t *testing
 	}
 }
 
+// The orphaned intent was never applied, so the device holds neither its
+// values nor their YANG defaults; orphan-deleting it changes nothing there.
+func TestTransactionSet_OrphanDeleteOfAnUnappliedIntentSendsNoDefaults(t *testing.T) {
+	f := newOutcomeFixture(t, storedIntent{name: "orphaned", priority: 10, doc: `{"interface":[{"name":"ethernet-1/1","admin-state":"disable"}]}`})
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, "orphaned")
+}
+
 func TestTransactionSet_StoreFailureWithoutADeviceChangeAbortsEveryIntent(t *testing.T) {
 	f := newOutcomeFixture(t, storedIntent{name: "orphaned", priority: 10, doc: interfaceDoc("ethernet-1/1", "orphan value")})
 	f.withRunning(t, interfaceDoc("ethernet-1/1", "orphan value"))
