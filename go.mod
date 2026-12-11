@@ -22,7 +22,7 @@ require (
 	github.com/scrapli/scrapligo v1.4.5
 	github.com/sdcio/cache v0.0.39
 	github.com/sdcio/logger v0.0.3
-	github.com/sdcio/schema-server v0.0.35-0.20261126103548-1476e1424a8b
+	github.com/sdcio/schema-server v0.0.36-0.20261211113140-b18bf330ac72
 	github.com/sdcio/sdc-protos v0.0.57-0.20261120130348-fe084f2516a8
 	github.com/sdcio/yang-parser v0.0.12
 	github.com/spf13/cobra v1.10.2
