@@ -175,6 +175,13 @@ func (d *Datastore) performRevert(ctx context.Context, t *tree.RootEntry) error 
 		resp, err := d.applyIntent(ctx, adapter.NewEntryOutputAdapter(t.Entry))
 		if err != nil {
 			log.Error(err, "failed applying deviations to running", "response", utils.ProtoJSON(resp))
+			return nil
+		}
+		// Running must reflect the reverted device state before the next sync:
+		// deletes are only computed for leaves present in running, so a later
+		// Transaction removing reverted config would otherwise leave it on the device.
+		if err := d.writeBackSyncTree(ctx, t.GetHighestPrecedence(true), del); err != nil {
+			return err
 		}
 	}
 
