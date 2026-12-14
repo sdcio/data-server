@@ -49,6 +49,16 @@ func init() {
 	validationConfig.SetDisableConcurrency(true)
 }
 
+// choiceListPath returns the path below /choice-list[name=name], whose ipv4
+// container holds the address-type choice.
+func choiceListPath(name string, elems ...string) *sdcpb.Path {
+	p := &sdcpb.Path{Elem: []*sdcpb.PathElem{sdcpb.NewPathElem("choice-list", map[string]string{"name": name})}, IsRootBased: true}
+	for _, e := range elems {
+		p.Elem = append(p.Elem, sdcpb.NewPathElem(e, nil))
+	}
+	return p
+}
+
 func TestDatastore_populateTree(t *testing.T) {
 	prio15 := int32(15)
 	prio10 := int32(10)
@@ -1645,6 +1655,78 @@ func TestDatastore_populateTree(t *testing.T) {
 					sdcpb.NewPathElem("log", nil),
 				}, IsRootBased: true},
 					types.NewUpdate(nil, TypedValueTrue, prio10, owner2, 0)),
+			},
+			runningStoreUpdates: []*types.PathAndUpdate{},
+		},
+		{
+			name:          "ChoiceCase in list entry - delete of an entry absent from the device",
+			intentName:    owner1,
+			intentPrio:    prio5,
+			intentReqPath: nil,
+			intentReqValue: func() (string, error) {
+				return "{}", nil
+			},
+			intentDelete: true,
+			expectedOwnerDeletes: []string{
+				"/choice-list[name=apn-10]/name",
+				"/choice-list[name=apn-10]/ipv4/address",
+			},
+			intendedStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(choiceListPath("apn-10", "name"),
+					types.NewUpdate(nil, testhelper.GetStringTvProto("apn-10"), prio5, owner1, 0)),
+				types.NewPathAndUpdate(choiceListPath("apn-10", "ipv4", "address"),
+					types.NewUpdate(nil, testhelper.GetStringTvProto("10.0.0.1"), prio5, owner1, 0)),
+			},
+			runningStoreUpdates: []*types.PathAndUpdate{},
+		},
+		{
+			name:          "ChoiceCase in list entry - delete of an entry present on the device",
+			intentName:    owner1,
+			intentPrio:    prio5,
+			intentReqPath: nil,
+			intentReqValue: func() (string, error) {
+				return "{}", nil
+			},
+			intentDelete: true,
+			expectedDeletes: []string{
+				"/choice-list[name=apn-10]",
+			},
+			expectedOwnerDeletes: []string{
+				"/choice-list[name=apn-10]/name",
+				"/choice-list[name=apn-10]/ipv4/address",
+			},
+			intendedStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(choiceListPath("apn-10", "name"),
+					types.NewUpdate(nil, testhelper.GetStringTvProto("apn-10"), prio5, owner1, 0)),
+				types.NewPathAndUpdate(choiceListPath("apn-10", "ipv4", "address"),
+					types.NewUpdate(nil, testhelper.GetStringTvProto("10.0.0.1"), prio5, owner1, 0)),
+			},
+			runningStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(choiceListPath("apn-10", "name"),
+					types.NewUpdate(nil, testhelper.GetStringTvProto("apn-10"), consts.RunningValuesPrio, consts.RunningIntentName, 0)),
+				types.NewPathAndUpdate(choiceListPath("apn-10", "ipv4", "address"),
+					types.NewUpdate(nil, testhelper.GetStringTvProto("10.0.0.1"), consts.RunningValuesPrio, consts.RunningIntentName, 0)),
+			},
+		},
+		{
+			name:          "ChoiceCase in list entry - orphan delete of an entry absent from the device",
+			intentName:    owner1,
+			intentPrio:    prio5,
+			intentReqPath: nil,
+			intentReqValue: func() (string, error) {
+				return "{}", nil
+			},
+			intentDelete: true,
+			onlyIntended: true,
+			expectedOwnerDeletes: []string{
+				"/choice-list[name=apn-10]/name",
+				"/choice-list[name=apn-10]/ipv4/address",
+			},
+			intendedStoreUpdates: []*types.PathAndUpdate{
+				types.NewPathAndUpdate(choiceListPath("apn-10", "name"),
+					types.NewUpdate(nil, testhelper.GetStringTvProto("apn-10"), prio5, owner1, 0)),
+				types.NewPathAndUpdate(choiceListPath("apn-10", "ipv4", "address"),
+					types.NewUpdate(nil, testhelper.GetStringTvProto("10.0.0.1"), prio5, owner1, 0)),
 			},
 			runningStoreUpdates: []*types.PathAndUpdate{},
 		},

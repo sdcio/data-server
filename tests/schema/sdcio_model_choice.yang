@@ -51,5 +51,27 @@ module sdcio_model_choice {
         }
       }
     }
+    list choice-list {
+      description
+        "list entries holding a container with a choice";
+      key "name";
+      leaf name {
+        type string;
+      }
+      container ipv4 {
+        choice address-type {
+          case static {
+            leaf address {
+              type string;
+            }
+          }
+          case dynamic {
+            leaf dhcp {
+              type boolean;
+            }
+          }
+        }
+      }
+    }
   }
 }

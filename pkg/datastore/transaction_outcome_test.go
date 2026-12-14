@@ -1008,6 +1008,49 @@ func TestTransactionSet_OrphanDeleteOfAnUnappliedIntentSendsNoDefaults(t *testin
 	assertAllSucceeded(t, rsp, "orphaned")
 }
 
+// choiceContentDoc holds a case of the /choices choice and a list entry whose
+// ipv4 container holds a case of the address-type choice.
+const choiceContentDoc = `{"choices":{"case1":{"case-elem":{"elem":"case1-content"}}},"choice-list":[{"name":"apn-10","ipv4":{"address":"10.0.0.1"}}]}`
+
+// The device lost the intent's choice content (e.g. a reset, with the intent
+// non-revertive), so deleting the intent changes nothing there and commits
+// even without a southbound connection.
+func TestTransactionSet_DeleteOfChoiceContentAbsentFromTheDeviceSkipsTheDevice(t *testing.T) {
+	f := newOutcomeFixture(t, storedIntent{name: "apn", priority: 10, doc: choiceContentDoc})
+	f.ds.sbi = nil
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "apn", true).Return(nil).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{deleteIntent("apn", 10)}, nil, time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, "apn")
+	if err := f.ds.TransactionConfirm(context.Background(), "tx"); err != nil {
+		t.Errorf("a committed transaction must await a confirm: %v", err)
+	}
+}
+
+func TestTransactionSet_DeleteOfChoiceContentOnTheDeviceDeletesIt(t *testing.T) {
+	f := newOutcomeFixture(t, storedIntent{name: "apn", priority: 10, doc: choiceContentDoc})
+	f.withRunning(t, `{"interface":[{"name":"ethernet-1/1","description":"unmanaged"}],`+choiceContentDoc[1:])
+	var got deviceChange
+	f.recordSet(t, &got)
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "apn", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{deleteIntent("apn", 10)}, nil, time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, "apn")
+	slices.Sort(got.deletes)
+	if want := []string{"/choice-list[name=apn-10]", "/choices"}; !slices.Equal(got.deletes, want) || len(got.updates) != 0 {
+		t.Errorf("device got %+v, want only the deletes %q", got, want)
+	}
+}
+
 func TestTransactionSet_StoreFailureWithoutADeviceChangeAbortsEveryIntent(t *testing.T) {
 	f := newOutcomeFixture(t, storedIntent{name: "orphaned", priority: 10, doc: interfaceDoc("ethernet-1/1", "orphan value")})
 	f.withRunning(t, interfaceDoc("ethernet-1/1", "orphan value"))
