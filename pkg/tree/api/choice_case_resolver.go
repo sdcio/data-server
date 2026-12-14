@@ -15,6 +15,18 @@ func (c ChoiceResolvers) AddChoice(name string) *choiceResolver {
 	return r
 }
 
+// HasRunning reports whether running holds content in any case of any choice.
+func (c ChoiceResolvers) HasRunning() bool {
+	for _, r := range c {
+		for _, elem := range r.elements {
+			if elem.inRunning {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // GetDeletes returns the names of the elements that need to be deleted.
 func (c ChoiceResolvers) GetDeletes() []string {
 	if c == nil {
@@ -106,12 +118,14 @@ func (c *choiceResolver) AddCase(name string, elements []string) *choicesCase {
 }
 
 // SetValue sets the highest precedence values of the element's branch: without
-// deleted variants, of orphan-deleted variants only, and without new variants.
-func (c *choiceResolver) SetValue(elemName string, highestWODel int32, highestOrphaned int32, highestWONew int32) {
+// deleted variants, of orphan-deleted variants only, and without new variants;
+// inRunning reports whether running holds content in the branch.
+func (c *choiceResolver) SetValue(elemName string, highestWODel int32, highestOrphaned int32, highestWONew int32, inRunning bool) {
 	elem := c.elements[elemName]
 	elem.highestWODeleted = highestWODel
 	elem.highestOrphaned = highestOrphaned
 	elem.highestWONew = highestWONew
+	elem.inRunning = inRunning
 }
 
 // GetSkipElements returns the names of all the elements that belong to
@@ -174,14 +188,20 @@ func (c *choiceResolver) GetBestCaseBefore() *choicesCase {
 	return best
 }
 
+// GetDeletes returns the elements of the case that was active before the
+// pending transaction when another case or none is active after it. Only
+// elements running holds are returned, since the device rejects deletes of
+// absent content.
 func (c *choiceResolver) GetDeletes() []string {
 	var result []string
 	highestCaseNow, highestCaseBefore := c.getBestCases()
 
-	// if best case before (highestCaseWONew) != best case now (highestCaseWODeleted)
 	if highestCaseBefore != nil && highestCaseBefore != highestCaseNow {
-		// remove best case before
-		result = append(result, highestCaseBefore.GetElementNames()...)
+		for name, elem := range highestCaseBefore.elements {
+			if elem.inRunning {
+				result = append(result, name)
+			}
+		}
 	}
 
 	return result
@@ -266,6 +286,7 @@ type caseElement struct {
 	highestWODeleted int32
 	highestOrphaned  int32
 	highestWONew     int32
+	inRunning        bool
 }
 
 func newCaseElement(name string) *caseElement {
@@ -283,5 +304,6 @@ func (c *caseElement) deepCopy() *caseElement {
 		highestWODeleted: c.highestWODeleted,
 		highestOrphaned:  c.highestOrphaned,
 		highestWONew:     c.highestWONew,
+		inRunning:        c.inRunning,
 	}
 }
