@@ -81,7 +81,7 @@ func TestCreateDataStore_DoesNotLogCredentials(t *testing.T) {
 	slogOpts := &slog.HandlerOptions{
 		Level: slog.Level(-logf.VTrace),
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			return utils.RedactAttr(groups, logf.ReplaceTimeAttr(groups, a))
+			return utils.RedactAttr(groups, logf.ReplaceAttr(groups, a))
 		},
 	}
 	ctx := logf.IntoContext(context.Background(), logr.FromSlogHandler(slog.NewJSONHandler(buf, slogOpts)))
