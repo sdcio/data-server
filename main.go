@@ -60,7 +60,7 @@ func main() {
 	slogOpts := &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			return utils.RedactAttr(groups, logf.ReplaceTimeAttr(groups, a))
+			return utils.RedactAttr(groups, logf.ReplaceAttr(groups, a))
 		},
 	}
 	if debug {
