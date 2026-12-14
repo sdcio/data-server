@@ -86,21 +86,11 @@ func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transa
 	log := logger.FromContext(ctx).WithValues("transaction-type", "replace")
 	ctx = logger.IntoContext(ctx, log)
 
-	// create a new TreeContext
-	tc := tree.NewTreeContext(d.schemaClient, d.taskPool)
-
-	// create a new TreeRoot to collect validate and hand to SBI.Set()
-	root, err := tree.NewTreeRoot(ctx, tc)
-	if err != nil {
-		return nil, err
-	}
-
-	// store the actual / old running in the transaction
-	runningProto, err := d.cacheClient.IntentGet(ctx, consts.RunningIntentName)
-	if err != nil {
-		return nil, err
-	}
-	_, err = root.ImportConfig(ctx, nil, treeproto.NewProtoTreeImporter(runningProto), treetypes.NewUpdateInsertFlags(), d.taskPool)
+	// running as synced from the device; the running store misses changes
+	// made on the device outside a transaction
+	d.syncTreeMutex.RLock()
+	root, err := d.syncTree.DeepCopy(ctx)
+	d.syncTreeMutex.RUnlock()
 	if err != nil {
 		return nil, err
 	}
