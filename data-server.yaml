@@ -164,8 +164,8 @@ datastores: # this specifies MAIN datastores
   #     - .*tools.*
 
 # remote schema server
-# schema-server:
-#   address: localhost:55000
+schema-server:
+  address: localhost:55000
   # TLS config
   # tls:
   #   ca:
@@ -178,7 +178,7 @@ datastores: # this specifies MAIN datastores
 # store-type: badgerdb
 # dir: ./cached/caches
 cache:
-  type: local
+  type: remote
   # store-type if type == local
   #store-type: badgerdb
   # local directory for caches if type == local
@@ -190,24 +190,14 @@ cache:
 prometheus:
   address: ":56090"
 
-# validation-defaults:
-#   disabled-validators:
-#     mandatory: true
-#     leafref: true
-#     leafref-min-max-attributes: true
-#     pattern: true
-#     must-statement: true
-#     length: true
-#     range: true
-#     max-elements: true # Not yet implemented
 
 validation-defaults:
   disabled-validators:
-    mandatory: true
-    leafref: true
-    leafref-min-max-attributes: true
-    pattern: true
-    must-statement: true
-    length: true
-    range: true
-    max-elements: true # Not yet implemented
+    mandatory: false
+    leafref: false
+    leafref-min-max-attributes: false
+    pattern: false
+    must-statement: false
+    length: false
+    range: false
+    max-elements: false # Not yet implemented
