@@ -477,7 +477,12 @@ func (d *Datastore) writeBackSyncTree(ctx context.Context, updates api.LeafVaria
 	}
 
 	newRunningIntent, err := ops.TreeExport(newSyncTree.Entry, consts.RunningIntentName, consts.RunningValuesPrio, false)
-	if err != nil && !errors.Is(err, ops.ErrorIntentNotPresent) {
+	switch {
+	case errors.Is(err, ops.ErrorIntentNotPresent):
+		// the transaction deleted all of running; the replace path reads the
+		// store, so the empty running is stored rather than the old content kept
+		newRunningIntent = &tree_persist.Intent{IntentName: consts.RunningIntentName, Priority: consts.RunningValuesPrio}
+	case err != nil:
 		return err
 	}
 
@@ -486,12 +491,8 @@ func (d *Datastore) writeBackSyncTree(ctx context.Context, updates api.LeafVaria
 		log.Info("writeback synctree", "content", utils.ProtoJSON(newRunningIntent))
 	}
 
-	// write the synctree to disk
-	if newRunningIntent != nil {
-		err = d.cacheClient.IntentModify(ctx, newRunningIntent)
-		if err != nil {
-			return fmt.Errorf("failed updating the running store for %s: %w", d.Name(), err)
-		}
+	if err := d.cacheClient.IntentModify(ctx, newRunningIntent); err != nil {
+		return fmt.Errorf("failed updating the running store for %s: %w", d.Name(), err)
 	}
 	d.syncTree = newSyncTree
 	return nil

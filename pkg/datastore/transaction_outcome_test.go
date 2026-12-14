@@ -999,6 +999,7 @@ func TestTransactionSet_UnclaimedOrphanDeleteLeavesItsValuesInRunning(t *testing
 func TestTransactionSet_OrphanDeleteOfAnUnappliedIntentSendsNoDefaults(t *testing.T) {
 	f := newOutcomeFixture(t, storedIntent{name: "orphaned", priority: 10, doc: `{"interface":[{"name":"ethernet-1/1","admin-state":"disable"}]}`})
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
 	if err != nil {
@@ -1019,6 +1020,7 @@ func TestTransactionSet_DeleteOfChoiceContentAbsentFromTheDeviceSkipsTheDevice(t
 	f := newOutcomeFixture(t, storedIntent{name: "apn", priority: 10, doc: choiceContentDoc})
 	f.ds.sbi = nil
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "apn", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{deleteIntent("apn", 10)}, nil, time.Minute, false)
 	if err != nil {
@@ -1048,6 +1050,34 @@ func TestTransactionSet_DeleteOfChoiceContentOnTheDeviceDeletesIt(t *testing.T) 
 	slices.Sort(got.deletes)
 	if want := []string{"/choice-list[name=apn-10]", "/choices"}; !slices.Equal(got.deletes, want) || len(got.updates) != 0 {
 		t.Errorf("device got %+v, want only the deletes %q", got, want)
+	}
+}
+
+// The replace path reads Running from the store, so a transaction deleting
+// everything the device held must store the empty Running instead of keeping
+// the deleted content there.
+func TestTransactionSet_DeletingAllOfRunningStoresAnEmptyRunning(t *testing.T) {
+	doc := interfaceDoc("ethernet-1/1", "only content")
+	f := newOutcomeFixture(t, storedIntent{name: "deleted", priority: 10, doc: doc})
+	f.withRunning(t, doc)
+	var got deviceChange
+	f.recordSet(t, &got)
+	f.ccb.EXPECT().IntentDelete(gomock.Any(), "deleted", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), gomock.Cond(func(i *tree_persist.Intent) bool {
+		return i.GetIntentName() == consts.RunningIntentName && i.GetPriority() == consts.RunningValuesPrio && len(i.GetRoot().GetChilds()) == 0
+	})).Return(nil).Times(1)
+
+	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{deleteIntent("deleted", 10)}, nil, time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllSucceeded(t, rsp, "deleted")
+	if want := []string{"/interface[name=ethernet-1/1]"}; !slices.Equal(got.deletes, want) {
+		t.Errorf("device got deletes %q, want %q", got.deletes, want)
+	}
+	if d := f.runningValue(t, ethernet11Description); d != "" {
+		t.Errorf("running description = %q, want it deleted", d)
 	}
 }
 
@@ -1086,6 +1116,7 @@ func TestTransactionSet_DeviceRejectionOfTheTakeoverFailsTheOrphanDelete(t *test
 func TestTransactionSet_ResentOrphanDeleteOfAGoneIntentSucceeds(t *testing.T) {
 	f := newOutcomeFixture(t)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
+	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
 	if err != nil {
