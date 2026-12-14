@@ -353,4 +353,3 @@ func TestDeleteDataStore_RestoresEntryOnFailureSoRetrySucceeds(t *testing.T) {
 		t.Fatalf("GetDataStore after delete got %v, want %v", err, errUnknownDatastore)
 	}
 }
-

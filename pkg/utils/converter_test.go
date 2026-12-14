@@ -131,9 +131,9 @@ func TestExpandContainerValueSkipsStateLeaves(t *testing.T) {
 			Schema: &sdcpb.SchemaElem{
 				Schema: &sdcpb.SchemaElem_Container{
 					Container: &sdcpb.ContainerSchema{
-						Name:     "prefixes",
-						IsState:  true,
-						Fields:   []*sdcpb.LeafSchema{{Name: "installed"}},
+						Name:    "prefixes",
+						IsState: true,
+						Fields:  []*sdcpb.LeafSchema{{Name: "installed"}},
 					},
 				},
 			},

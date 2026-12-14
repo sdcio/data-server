@@ -559,4 +559,3 @@ func TestToJson_DeletedListEntryWithUnmanagedRunningLeafOmittedInFullView(t *tes
 		t.Fatalf("ToJsonIETF() mismatch (-want +got):\n%s", diff)
 	}
 }
-

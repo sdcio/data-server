@@ -40,7 +40,7 @@ func (s *stubSource) ToProtoUpdates(_ context.Context, _ bool) ([]*sdcpb.Update,
 func (s *stubSource) ToProtoDeletes(_ context.Context) ([]*sdcpb.Path, error) {
 	return s.deletes, nil
 }
-func (s *stubSource) ToJson(_ context.Context, _ bool) (any, error)    { return nil, nil }
+func (s *stubSource) ToJson(_ context.Context, _ bool) (any, error)     { return nil, nil }
 func (s *stubSource) ToJsonIETF(_ context.Context, _ bool) (any, error) { return nil, nil }
 func (s *stubSource) ToXML(_ context.Context, _ bool, _, _, _ bool) (*etree.Document, error) {
 	return nil, nil
@@ -52,9 +52,9 @@ type infoCapture struct {
 	calls []string
 }
 
-func (c *infoCapture) Init(logr.RuntimeInfo)                                      {}
-func (c *infoCapture) Enabled(level int) bool                                     { return true }
-func (c *infoCapture) Info(level int, msg string, _ ...interface{})               {
+func (c *infoCapture) Init(logr.RuntimeInfo)  {}
+func (c *infoCapture) Enabled(level int) bool { return true }
+func (c *infoCapture) Info(level int, msg string, _ ...interface{}) {
 	if level == 0 {
 		c.calls = append(c.calls, msg)
 	}

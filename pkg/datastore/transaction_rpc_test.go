@@ -296,4 +296,3 @@ func TestLoadAllButRunningIntents_PropagatesStreamErrorAndCancelsEarly(t *testin
 		}
 	})
 }
-

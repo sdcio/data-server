@@ -101,7 +101,7 @@ func TestLocalCache_InstanceIntentGetAll_UnmarshalErrorReleasesStore(t *testing.
 	}()
 
 	// Drain any valid intents emitted before the corrupt one, then stop reading errChan briefly.
-	readLoop:
+readLoop:
 	for {
 		select {
 		case _, ok := <-intentChan:

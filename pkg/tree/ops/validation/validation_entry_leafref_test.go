@@ -379,4 +379,3 @@ func TestValidateLeafRef_DeletedListEntryWithUnmanagedSubinterfaceFailsResolutio
 		t.Fatalf("expected 1 leafref validation error for deleted parent interface, got %d", len(result))
 	}
 }
-
