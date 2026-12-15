@@ -120,18 +120,29 @@ func replyRPCErrors(doc *etree.Document) []*etree.Element {
 	return errs
 }
 
-// replyError returns resp.Failed (or an equivalent error when scrapligo missed
-// the rpc-error), wrapped with types.ErrCapabilitiesChanged when one of the
-// failing rpc-errors is a capabilities-changed rejection.
+// rpcErrorReply is a reply failing with rpc-errors. Its message is the failing
+// rpc-errors only: scrapligo's error quotes the request and the reply, whose
+// message-id changes with every RPC, so the same rejection would read
+// differently on every attempt. cause, scrapligo's error, stays reachable
+// through errors.Is and errors.As.
+type rpcErrorReply struct {
+	rpcErrors string
+	cause     error
+}
+
+func (e *rpcErrorReply) Error() string { return "rpc-reply with errors: " + e.rpcErrors }
+
+func (e *rpcErrorReply) Unwrap() error { return e.cause }
+
+// replyError returns an rpcErrorReply for the failing rpc-errors, wrapped with
+// types.ErrCapabilitiesChanged when one of them is a capabilities-changed
+// rejection.
 func replyError(resp *response.NetconfResponse, failing []*etree.Element) error {
-	err := resp.Failed
-	if err == nil {
-		var sb strings.Builder
-		for _, e := range failing {
-			e.WriteTo(&sb, &etree.WriteSettings{})
-		}
-		err = &response.OperationError{Input: string(resp.Input), Output: resp.Result, ErrorString: sb.String()}
+	var sb strings.Builder
+	for _, e := range failing {
+		e.WriteTo(&sb, &etree.WriteSettings{})
 	}
+	var err error = &rpcErrorReply{rpcErrors: sb.String(), cause: resp.Failed}
 	for _, e := range failing {
 		if childText(e, "error-severity") == "error" &&
 			childText(e, "error-tag") == "resource-denied" &&

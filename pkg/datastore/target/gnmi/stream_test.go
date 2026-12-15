@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/openconfig/gnmi/proto/gnmi"
-	schemaClientPkg "github.com/sdcio/data-server/pkg/datastore/clients/schema"
 	"github.com/sdcio/data-server/pkg/config"
+	schemaClientPkg "github.com/sdcio/data-server/pkg/datastore/clients/schema"
 	"github.com/sdcio/data-server/pkg/pool"
 	"github.com/sdcio/data-server/pkg/tree"
 	treeimporter "github.com/sdcio/data-server/pkg/tree/importer"

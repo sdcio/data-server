@@ -1304,4 +1304,3 @@ func TestToXML_ListEntryDeleteOmitsChildDeletesWhenRunningHasExtraLeaves(t *test
 		t.Fatalf("ToXML() mismatch (-want +got)\n%s", diff)
 	}
 }
-

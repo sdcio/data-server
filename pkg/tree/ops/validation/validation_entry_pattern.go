@@ -68,7 +68,7 @@ func validatePattern(_ context.Context, e api.Entry, resultChan chan<- *types.Va
 			return
 		}
 
-		lv := e.GetLeafVariants().GetHighestPrecedence(false, true, false)
+		lv := e.GetLeafVariants().GetRemaining()
 		if lv == nil {
 			return
 		}
@@ -78,12 +78,12 @@ func validatePattern(_ context.Context, e api.Entry, resultChan chan<- *types.Va
 				cp := compilePattern(p)
 				goPattern := cp.goPattern
 				if cp.err != nil {
-					resultChan <- types.NewValidationResultEntry(lv.Owner(), fmt.Errorf("failed compiling regex (schema: %s, goPattern: %s) defined for %s", p, goPattern, e.SdcpbPath().ToXPath(false)), types.ValidationResultEntryTypeError)
+					resultChan <- types.NewValidationResultEntry(schemaDefectOwner(e), fmt.Errorf("failed compiling regex (schema: %s, goPattern: %s) defined for %s", p, goPattern, e.SdcpbPath().ToXPath(false)), types.ValidationResultEntryTypeError)
 					continue
 				}
 				matched := cp.re.MatchString(value)
 				if (!matched && !pattern.Inverted) || (pattern.GetInverted() && matched) {
-					resultChan <- types.NewValidationResultEntry(lv.Owner(), fmt.Errorf("value %s of %s does not match regex (schema: %s, goPattern: %s, inverted: %t)", value, e.SdcpbPath().ToXPath(false), p, goPattern, pattern.GetInverted()), types.ValidationResultEntryTypeError)
+					sendToOwners(resultChan, leafOwners(e, lv), fmt.Errorf("value %s of %s does not match regex (schema: %s, goPattern: %s, inverted: %t)", value, e.SdcpbPath().ToXPath(false), p, goPattern, pattern.GetInverted()), types.ValidationResultEntryTypeError)
 				}
 			}
 

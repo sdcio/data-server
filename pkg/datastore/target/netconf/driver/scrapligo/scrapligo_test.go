@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -266,6 +267,39 @@ func Test_parseReply(t *testing.T) {
 				t.Errorf("ErrCapabilitiesChanged = %v, want %v", gotCaps, tt.wantCaps)
 			}
 		})
+	}
+}
+
+// The same rejection must read the same on every attempt: the caller reports
+// the message per intent, and a message that changes with the message-id
+// rewrites every intent's status on each retry.
+func Test_parseReply_ErrorDoesNotDependOnTheMessageID(t *testing.T) {
+	const rpcErr = `<rpc-error><error-type>application</error-type><error-tag>data-missing</error-tag>` +
+		`<error-severity>error</error-severity><error-path>/interface[name=apn-10]</error-path></rpc-error>`
+	reply := func(id int) *response.NetconfResponse {
+		input := fmt.Sprintf(`<rpc message-id="%d"><edit-config/></rpc>`, id)
+		output := fmt.Sprintf(`<rpc-reply message-id="%d">%s</rpc-reply>`, id, rpcErr)
+		return &response.NetconfResponse{
+			Input:  []byte(input),
+			Result: output,
+			Failed: &response.OperationError{Input: input, Output: output, ErrorString: "<rpc-error>"},
+		}
+	}
+
+	first, firstErr := parseReply(reply(101))
+	second, secondErr := parseReply(reply(102))
+	if first != nil || second != nil || firstErr == nil || secondErr == nil {
+		t.Fatalf("both replies must fail, got %v, %v", firstErr, secondErr)
+	}
+	if firstErr.Error() != secondErr.Error() {
+		t.Errorf("error text depends on the message-id:\n%s\n%s", firstErr, secondErr)
+	}
+	if !strings.Contains(firstErr.Error(), "data-missing") || strings.Contains(firstErr.Error(), "message-id") {
+		t.Errorf("error = %q, want the rpc-error without the request and reply", firstErr)
+	}
+	var opErr *response.OperationError
+	if !errors.As(firstErr, &opErr) {
+		t.Errorf("scrapligo's error must stay reachable, got %v", firstErr)
 	}
 }
 

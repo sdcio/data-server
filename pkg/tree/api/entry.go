@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	treeconsts "github.com/sdcio/data-server/pkg/tree/consts"
 	"github.com/sdcio/data-server/pkg/tree/types"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 )
@@ -109,4 +110,16 @@ func HighestPrecedenceFilterWithoutNew(le *LeafEntry) bool {
 }
 func HighestPrecedenceFilterWithoutDeleted(le *LeafEntry) bool {
 	return !le.GetDeleteFlag()
+}
+
+// HighestPrecedenceFilterRunning keeps the running variant, the content the
+// device holds.
+func HighestPrecedenceFilterRunning(le *LeafEntry) bool {
+	return le.Owner() == treeconsts.RunningIntentName
+}
+
+// HighestPrecedenceFilterOrphaned keeps variants removed from the intended store
+// only (orphan delete), whose value stays on the device.
+func HighestPrecedenceFilterOrphaned(le *LeafEntry) bool {
+	return le.GetDeleteFlag() && le.GetDeleteOnlyIntendedFlag()
 }
