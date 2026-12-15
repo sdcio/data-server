@@ -437,7 +437,8 @@ func TestTransactionCancel_RestoresSensitivePathMarkers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	scb := schemaClient.NewRegistry(sc).GetOrCreate(schema)
+	t.Cleanup(scb.Close)
 
 	intentDevice := &sdcio_schema.Device{
 		Interface: map[string]*sdcio_schema.SdcioModel_Interface{

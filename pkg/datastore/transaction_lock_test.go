@@ -15,6 +15,7 @@ import (
 	"github.com/sdcio/data-server/pkg/pool"
 	"github.com/sdcio/data-server/pkg/tree"
 	"github.com/sdcio/data-server/pkg/tree/consts"
+	"github.com/sdcio/data-server/pkg/tree/sensitive"
 	treetypes "github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils/testhelper"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
@@ -58,14 +59,15 @@ func newLockTestDatastore(t *testing.T) (*Datastore, *mocktarget.MockTarget, *mo
 	}
 
 	ds := &Datastore{
-		config:        &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
-		syncTreeMutex: &sync.RWMutex{},
-		syncTree:      syncTree,
-		taskPool:      pl,
-		cacheClient:   ccb,
-		sbi:           sbi,
-		dmutex:        &sync.Mutex{},
-		schemaClient:  scb,
+		config:             &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
+		syncTreeMutex:      &sync.RWMutex{},
+		syncTree:           syncTree,
+		taskPool:           pl,
+		cacheClient:        ccb,
+		sbi:                sbi,
+		dmutex:             &sync.Mutex{},
+		schemaClient:       scb,
+		sensitivePathIndex: sensitive.NewPathIndex(),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
 	return ds, sbi, ccb
