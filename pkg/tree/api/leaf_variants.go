@@ -77,8 +77,7 @@ func (lv *LeafVariants) CanDeleteBranch(keepDefault bool) bool {
 		return true
 	}
 
-	highest := lv.GetHighestPrecedence(false, false, true)
-	if highest != nil && highest.GetExplicitDeleteFlag() {
+	if lv.explicitDeleteWins() {
 		return true
 	}
 
@@ -110,11 +109,26 @@ func (lv *LeafVariants) RemoveDeletedByOwner(owner string) *LeafEntry {
 	return nil
 }
 
-// checkOnlyRunningAndMaybeDefault checks if only running and maybe default LeafVariants exist
-func (lv *LeafVariants) checkOnlyRunningAndMaybeDefault() bool {
-	lv.lesMutex.RLock()
-	defer lv.lesMutex.RUnlock()
+// explicitDeleteWins reports whether an explicit delete ranks highest among the
+// non-default variants that remain once pending deletes are applied.
+// Variants marked for deletion, including orphan deletes, do not remain.
+// Expects the caller to hold the read lock on lesMutex.
+func (lv *LeafVariants) explicitDeleteWins() bool {
+	var highest *LeafEntry
+	for _, l := range lv.les {
+		if l.Owner() == treeconsts.DefaultsIntentName || l.GetDeleteFlag() && !l.GetExplicitDeleteFlag() {
+			continue
+		}
+		if highest == nil || l.Precedence().Wins(highest.Precedence()) {
+			highest = l
+		}
+	}
+	return highest != nil && highest.GetExplicitDeleteFlag()
+}
 
+// checkOnlyRunningAndMaybeDefault checks if only running and maybe default LeafVariants exist
+// Expects the caller to hold the read lock on lesMutex.
+func (lv *LeafVariants) checkOnlyRunningAndMaybeDefault() bool {
 	if len(lv.les) == 1 && lv.les[0].Owner() == treeconsts.RunningIntentName {
 		return true
 	}
@@ -139,6 +153,11 @@ func (lv *LeafVariants) checkOnlyRunningAndMaybeDefault() bool {
 func (lv *LeafVariants) CanDelete() bool {
 	lv.lesMutex.RLock()
 	defer lv.lesMutex.RUnlock()
+	return lv.canDelete()
+}
+
+// canDelete expects the caller to hold the read lock on lesMutex.
+func (lv *LeafVariants) canDelete() bool {
 	// only procede if we have leave variants
 	if len(lv.les) == 0 {
 		return true
@@ -149,9 +168,7 @@ func (lv *LeafVariants) CanDelete() bool {
 		return false
 	}
 
-	// check if highest is explicit delete
-	highest := lv.GetHighestPrecedence(false, false, true)
-	if highest != nil && highest.GetExplicitDeleteFlag() {
+	if lv.explicitDeleteWins() {
 		return true
 	}
 
@@ -180,15 +197,13 @@ func (lv *LeafVariants) ShouldDelete() bool {
 		return false
 	}
 
-	// check if highest is explicit delete
-	highest := lv.GetHighestPrecedence(false, false, true)
-	if highest != nil && highest.GetExplicitDeleteFlag() && lv.GetRunning() != nil {
-		return true
+	// if there is no running, no need to delete
+	if lv.getRunning() == nil {
+		return false
 	}
 
-	// if there is no running, no need to delete
-	if lv.GetRunning() == nil {
-		return false
+	if lv.explicitDeleteWins() {
+		return true
 	}
 
 	foundOtherThenRunningAndDefault := false
@@ -218,18 +233,19 @@ func (lv *LeafVariants) RemainsToExist() bool {
 		return false
 	}
 
-	highest := lv.GetHighestPrecedence(false, false, true)
-
-	if highest == nil || highest.GetExplicitDeleteFlag() {
+	if lv.explicitDeleteWins() {
 		return false
 	}
 
-	defaultOrRunningExists := false
+	runningExists := false
 	deleteExists := false
 	// go through all variants
 	for _, l := range lv.les {
-		if l.Owner() == treeconsts.RunningIntentName || l.Owner() == treeconsts.DefaultsIntentName {
-			defaultOrRunningExists = true
+		switch l.Owner() {
+		case treeconsts.RunningIntentName:
+			runningExists = true
+			continue
+		case treeconsts.DefaultsIntentName:
 			continue
 		}
 		// If an entry exists that does not have the delete flag set, OR is
@@ -246,7 +262,8 @@ func (lv *LeafVariants) RemainsToExist() bool {
 	if deleteExists {
 		return false
 	}
-	return defaultOrRunningExists
+	// defaults alone do not make the leaf exist
+	return runningExists
 }
 
 // GetHighestPrecedenceValue returns the Precedence of the winning non-default
@@ -293,13 +310,14 @@ func checkNewOrUpdateFlagSet(le *LeafEntry) bool {
 	return le.GetNewFlag() || le.GetUpdateFlag()
 }
 
-func checkNotOwner(le *LeafEntry, owner string) bool {
-	return le.Owner() != owner
-}
-
 func (lv *LeafVariants) GetRunning() *LeafEntry {
 	lv.lesMutex.RLock()
 	defer lv.lesMutex.RUnlock()
+	return lv.getRunning()
+}
+
+// getRunning expects the caller to hold the read lock on lesMutex.
+func (lv *LeafVariants) getRunning() *LeafEntry {
 	for _, e := range lv.les {
 		if e.Owner() == treeconsts.RunningIntentName {
 			return e
@@ -316,32 +334,23 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 	if len(lv.les) == 0 {
 		return nil
 	}
-	if onlyNewOrUpdated && lv.CanDelete() {
+	if onlyNewOrUpdated && lv.canDelete() {
 		return nil
 	}
 
-	// figure out the highest precedence LeafEntry
-	var highest *LeafEntry
-	// the second highests is the backup in case the highest is marked for deletion
-	// so this is not actually the second highest always, but the next candidate
-	var secondHighest *LeafEntry
+	// highest is the overall winner; remaining is the winner among the
+	// variants that stay once pending deletes are applied, used when
+	// highest is marked for deletion
+	var highest, remaining *LeafEntry
 	for _, e := range lv.les {
-		// first entry set result to it
-		// if it is not marked for deletion
-		if highest == nil {
+		if highest == nil || e.Precedence().Wins(highest.Precedence()) {
 			highest = e
+		}
+		if e.GetDeleteFlag() || e.Owner() == treeconsts.RunningIntentName || checkNotDefaultAllowedButIsDefaultOwner(e, includeDefaults) {
 			continue
 		}
-		// on a result != nil that is then not marked for deletion
-		// start comparing precedence and choose the winning one
-		if e.Precedence().Wins(highest.Precedence()) {
-			secondHighest = highest
-			highest = e
-		} else {
-			// check if the update at least wins over the secondHighest
-			if secondHighest == nil || e.Precedence().Wins(secondHighest.Precedence()) && !e.GetDeleteFlag() {
-				secondHighest = e
-			}
+		if remaining == nil || e.Precedence().Wins(remaining.Precedence()) {
+			remaining = e
 		}
 	}
 
@@ -367,13 +376,8 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 		}
 		return nil
 	}
-	// otherwise if the secondhighest is not marked for deletion return it
-	if secondHighest != nil && !checkExistsAndDeleteFlagSet(secondHighest) && checkNotOwner(secondHighest, treeconsts.RunningIntentName) {
-		return secondHighest
-	}
-
-	// otherwise return nil
-	return nil
+	// otherwise the next remaining intent takes over, nil if there is none
+	return remaining
 }
 
 // highestIsUnequalRunning checks if the highest precedence LeafEntry is unequal to the running LeafEntry
@@ -389,7 +393,7 @@ func (lv *LeafVariants) highestIsUnequalRunning(highest *LeafEntry) bool {
 		return false
 	}
 
-	runVal := lv.GetByOwner(treeconsts.RunningIntentName)
+	runVal := lv.getRunning()
 	if runVal == nil {
 		return true
 	}
