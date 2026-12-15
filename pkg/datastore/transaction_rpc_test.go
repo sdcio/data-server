@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -597,7 +598,8 @@ func TestTransactionSet_IntentDeleteFailureHardFailsTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	scb := schemaClient.NewRegistry(sc).GetOrCreate(schema)
+	t.Cleanup(scb.Close)
 
 	fixtureDevice := &sdcio_schema.Device{
 		Interface: map[string]*sdcio_schema.SdcioModel_Interface{
@@ -655,9 +657,16 @@ func TestTransactionSet_IntentDeleteFailureHardFailsTransaction(t *testing.T) {
 	ti := types.NewTransactionIntent("intent1", 10)
 	ti.SetDeleteFlag()
 
-	_, err = ds.TransactionSet(ctx, "txn-delete-fail", []*types.TransactionIntent{ti}, nil, 10*time.Second, false)
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("TransactionSet() error = %v, want wrapped %v", err, wantErr)
+	rsp, err := ds.TransactionSet(ctx, "txn-delete-fail", []*types.TransactionIntent{ti}, nil, 10*time.Second, false)
+	if err != nil {
+		t.Fatalf("a store failure must answer with a result, got error %v", err)
+	}
+	if rsp.Status != types.TransactionStatusFailed {
+		t.Errorf("transaction status = %v, want FAILED", rsp.Status)
+	}
+	o := rsp.Intents["intent1"]
+	if o == nil || len(o.Errors) != 1 || !strings.Contains(o.Errors[0], wantErr.Error()) {
+		t.Errorf("intent1 outcome = %+v, want one error containing %q", o, wantErr)
 	}
 }
 
@@ -674,7 +683,8 @@ func TestTransactionRollback_RestoresDeletedIntent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	scb := schemaClient.NewRegistry(sc).GetOrCreate(schema)
+	t.Cleanup(scb.Close)
 
 	fixtureDevice := &sdcio_schema.Device{
 		Interface: map[string]*sdcio_schema.SdcioModel_Interface{
@@ -811,7 +821,8 @@ func TestConfigServerBackend_DeleteApply_NoRehydration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	scb := schemaClient.NewRegistry(sc).GetOrCreate(schema)
+	t.Cleanup(scb.Close)
 
 	fakeClient := configserver.NewFakeConfigSnapshotClient()
 	const cacheName = "ns1.target1"
