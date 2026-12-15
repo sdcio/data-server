@@ -255,7 +255,7 @@ func TestLoadAllButRunningIntents_PropagatesStreamErrorAndCancelsEarly(t *testin
 		ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
 		ccb.EXPECT().
 			IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-			DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- *tree_persist.Intent, errChan chan<- error) {
+			DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
 				errChan <- wantErr
 				close(errChan)
 				close(intentChan)
@@ -278,15 +278,15 @@ func TestLoadAllButRunningIntents_PropagatesStreamErrorAndCancelsEarly(t *testin
 		ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
 		ccb.EXPECT().
 			IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-			DoAndReturn(func(streamCtx context.Context, _ []string, intentChan chan<- *tree_persist.Intent, errChan chan<- error) {
+			DoAndReturn(func(streamCtx context.Context, _ []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
 				defer close(intentChan)
 				defer close(errChan)
-				intentChan <- &tree_persist.Intent{
+				intentChan <- treeproto.NewProtoTreeImporter(&tree_persist.Intent{
 					IntentName: "bad",
 					Root: &tree_persist.TreeElement{
 						Childs: []*tree_persist.TreeElement{{Name: "nonexistent-schema-element"}},
 					},
-				}
+				})
 				<-streamCtx.Done()
 				close(producerCancelled)
 			})
