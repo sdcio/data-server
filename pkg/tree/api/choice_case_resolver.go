@@ -1,7 +1,7 @@
 package api
 
 import (
-	"math"
+	"github.com/sdcio/data-server/pkg/tree/types"
 )
 
 type ChoiceResolvers map[string]*choiceResolver
@@ -103,8 +103,8 @@ func (c *choiceResolver) AddCase(name string, elements []string) *choicesCase {
 	return cse
 }
 
-// SetValue Sets the priority value that the given elements with its entire branch has calculated
-func (c *choiceResolver) SetValue(elemName string, highestWODel int32, highestDelete int32, highestWONew int32, isDeleted bool) {
+// SetValue Sets the precedence that the given elements with its entire branch has calculated
+func (c *choiceResolver) SetValue(elemName string, highestWODel types.Precedence, highestDelete types.Precedence, highestWONew types.Precedence, isDeleted bool) {
 	elem := c.elements[elemName]
 	elem.highestWODeleted = highestWODel
 	elem.highestWONew = highestWONew
@@ -133,17 +133,17 @@ func (c *choiceResolver) getBestCases() (*choicesCase, *choicesCase) {
 		return nil, nil
 	}
 	var highestCaseWODeleted, highestCaseWONew *choicesCase
-	highesPrecedenceWODeletedValue := int32(math.MaxInt32)
-	highesPrecedenceWONewValue := int32(math.MaxInt32)
+	highesPrecedenceWODeletedValue := types.LowestPrecedence
+	highesPrecedenceWONewValue := types.LowestPrecedence
 
 	for _, cas := range c.cases {
 		actualCaseWODeletedValue := cas.getHighestPrecedenceWODeleted()
-		if actualCaseWODeletedValue < highesPrecedenceWODeletedValue {
+		if actualCaseWODeletedValue.Wins(highesPrecedenceWODeletedValue) {
 			highesPrecedenceWODeletedValue = actualCaseWODeletedValue
 			highestCaseWODeleted = cas
 		}
 		actualCaseWONewValue := cas.getHighestPrecedenceWONew()
-		if actualCaseWONewValue < highesPrecedenceWONewValue {
+		if actualCaseWONewValue.Wins(highesPrecedenceWONewValue) {
 			highesPrecedenceWONewValue = actualCaseWONewValue
 			highestCaseWONew = cas
 		}
@@ -204,20 +204,20 @@ func (c *choicesCase) GetElementNames() []string {
 	return result
 }
 
-func (c *choicesCase) getHighestPrecedenceWONew() int32 {
-	result := int32(math.MaxInt32)
+func (c *choicesCase) getHighestPrecedenceWONew() types.Precedence {
+	result := types.LowestPrecedence
 	for _, elem := range c.elements {
-		if elem.highestWONew < result {
+		if elem.highestWONew.Wins(result) {
 			result = elem.highestWONew
 		}
 	}
 	return result
 }
 
-func (c *choicesCase) getHighestPrecedenceWODeleted() int32 {
-	result := int32(math.MaxInt32)
+func (c *choicesCase) getHighestPrecedenceWODeleted() types.Precedence {
+	result := types.LowestPrecedence
 	for _, elem := range c.elements {
-		if elem.highestWODeleted < result {
+		if elem.highestWODeleted.Wins(result) {
 			result = elem.highestWODeleted
 		}
 	}
@@ -240,13 +240,15 @@ func (c *choicesCase) deepCopy() *choicesCase {
 
 type caseElement struct {
 	name             string
-	highestWODeleted int32
-	highestWONew     int32
+	highestWODeleted types.Precedence
+	highestWONew     types.Precedence
 }
 
 func newCaseElement(name string) *caseElement {
 	return &caseElement{
-		name: name,
+		name:             name,
+		highestWODeleted: types.LowestPrecedence,
+		highestWONew:     types.LowestPrecedence,
 	}
 }
 

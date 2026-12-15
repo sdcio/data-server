@@ -80,7 +80,7 @@ func AddUpdateRecursive(ctx context.Context, e api.Entry, path *sdcpb.Path, u *t
 
 func AddUpdateRecursiveInternal(ctx context.Context, s api.Entry, path *sdcpb.Path, idx int, u *types.Update, flags *types.UpdateInsertFlags) (api.Entry, error) {
 	// make sure all the keys are also present as leafs
-	err := CheckAndCreateKeysAsLeafs(ctx, s, u.Owner(), u.Priority(), flags)
+	err := CheckAndCreateKeysAsLeafs(ctx, s, u.Owner(), u.Priority(), u.Timestamp(), flags)
 	if err != nil {
 		return nil, err
 	}

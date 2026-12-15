@@ -3,7 +3,6 @@ package tree
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -555,30 +554,17 @@ func (s *sharedEntryAttributes) populateChoiceCaseResolvers(_ context.Context) e
 	for _, choiceResolver := range s.choicesResolvers {
 		for _, elem := range choiceResolver.GetElementNames() {
 			isDeleted := false
-			highestWDeleted := int32(math.MaxInt32)
-			highestWODeleted := int32(math.MaxInt32)
-			highestWONew := int32(math.MaxInt32)
+			highestWDeleted := types.LowestPrecedence
+			highestWODeleted := types.LowestPrecedence
+			highestWONew := types.LowestPrecedence
 
 			child, childExists := s.childs.GetEntry(elem)
 			// set the value from the tree as well
 			if childExists {
-				valWDeleted := ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterAll)
-				if valWDeleted <= highestWDeleted {
-					highestWDeleted = valWDeleted
-					if child.CanDelete() {
-						isDeleted = true
-					}
-				}
-
-				valWODeleted := ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterWithoutDeleted)
-				if valWODeleted <= highestWODeleted {
-					highestWODeleted = valWODeleted
-				}
-				valWONew := ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterWithoutNew)
-				if valWONew <= highestWONew {
-					highestWONew = valWONew
-				}
-
+				highestWDeleted = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterAll)
+				isDeleted = child.CanDelete()
+				highestWODeleted = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterWithoutDeleted)
+				highestWONew = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterWithoutNew)
 			}
 			choiceResolver.SetValue(elem, highestWODeleted, highestWDeleted, highestWONew, isDeleted)
 		}
