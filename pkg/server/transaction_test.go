@@ -15,8 +15,8 @@ import (
 	targettypes "github.com/sdcio/data-server/pkg/datastore/target/types"
 	"github.com/sdcio/data-server/pkg/datastore/types"
 	"github.com/sdcio/data-server/pkg/tree/consts"
+	"github.com/sdcio/data-server/pkg/tree/importer"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
-	"github.com/sdcio/sdc-protos/tree_persist"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
@@ -166,7 +166,7 @@ func newTransactionServer(t *testing.T) *transactionServer {
 	mockCC := ts.s.cacheClient.(*mockcacheclient.MockClient)
 	mockCC.EXPECT().
 		InstanceIntentGetAll(gomock.Any(), testDatastoreName, gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ string, _ []string, intentChan chan<- *tree_persist.Intent, errChan chan<- error) {
+		DoAndReturn(func(_ context.Context, _ string, _ []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
 			ts.entered.Store(true)
 			close(intentChan)
 			close(errChan)

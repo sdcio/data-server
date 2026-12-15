@@ -17,7 +17,6 @@ import (
 	schemaClient "github.com/sdcio/data-server/pkg/datastore/clients/schema"
 	"github.com/sdcio/data-server/pkg/tree/importer"
 	treeproto "github.com/sdcio/data-server/pkg/tree/importer/proto"
-	"github.com/sdcio/data-server/pkg/tree/sensitive"
 )
 
 func TestDeleteReleasesSchemaOnlyAfterCacheCleanup(t *testing.T) {
@@ -89,12 +88,12 @@ func TestPopulateSensitivePathIndex_NarrowIntentReader(t *testing.T) {
 			close(errChan)
 		})
 
-	s := sensitive.NewPathIndex()
-	if err := populateSensitivePathIndex(ctx, s, reader); err != nil {
-		t.Fatalf("populateSensitivePathIndex() error = %v", err)
+	s := newNorthboundSensitivity()
+	if err := s.Rebuild(ctx, reader); err != nil {
+		t.Fatalf("Rebuild() error = %v", err)
 	}
 
-	if !s.Contains(sensitivePaths[0]) {
-		t.Errorf("expected %s to be marked sensitive after populateSensitivePathIndex", sensitivePaths[0].ToXPath(true))
+	if !s.checker().Contains(sensitivePaths[0]) {
+		t.Errorf("expected %s to be marked sensitive after Rebuild", sensitivePaths[0].ToXPath(true))
 	}
 }
