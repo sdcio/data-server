@@ -348,6 +348,52 @@ func TestDeletePathCoverageSurvivesChoiceCaseChange(t *testing.T) {
 	}
 }
 
+func TestDeletePathCoverageDeviations(t *testing.T) {
+	ctx := context.Background()
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	scb, err := testhelper.GetSchemaClientBound(t, mockCtrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := NewTreeRoot(ctx, NewTreeContext(scb, pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustLoadIfaceDesc(t, ctx, root, consts.RunningIntentName, consts.RunningValuesPrio, "running-desc", testhelper.FlagsExisting)
+	mustLoadIfaceDesc(t, ctx, root, "low-owner", 300, "low-desc", testhelper.FlagsExisting)
+	root.GetTreeContext().ExplicitDeletes().Add("delete-owner", 200, sdcpb.NewPathSet().AddPath(&sdcpb.Path{
+		Elem: []*sdcpb.PathElem{
+			sdcpb.NewPathElem("interface", map[string]string{"name": "ethernet-1/1"}),
+			sdcpb.NewPathElem("description", nil),
+		},
+	}))
+	if err := root.FinishInsertionPhase(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	ch := make(chan *types.DeviationEntry, 64)
+	if err := ops.GetDeviations(ctx, root.Entry, &ops.GetDeviationParams{Ch: ch}, root.GetTreeContext().PoolFactory()); err != nil {
+		t.Fatal(err)
+	}
+	close(ch)
+
+	got := map[string]types.DeviationReason{}
+	for de := range ch {
+		if de.Path().ToXPath(false) == deletePathDescXPath {
+			got[de.IntentName()] = de.Reason()
+		}
+	}
+	want := map[string]types.DeviationReason{
+		"delete-owner": types.DeviationReasonNotApplied,
+		"low-owner":    types.DeviationReasonOverruled,
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("deviations at %s = %v, want %v", deletePathDescXPath, got, want)
+	}
+}
+
 // treeElementContainsValue reports whether any exported leaf variant decodes to the given string value.
 func treeElementContainsValue(element *tree_persist.TreeElement, value string) bool {
 	if element == nil {
