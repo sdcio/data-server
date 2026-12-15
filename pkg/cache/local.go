@@ -21,6 +21,9 @@ import (
 	"github.com/sdcio/cache/pkg/config"
 	"github.com/sdcio/cache/pkg/store/filesystem"
 	"github.com/sdcio/cache/pkg/types"
+	"github.com/sdcio/data-server/pkg/tree/consts"
+	"github.com/sdcio/data-server/pkg/tree/importer"
+	treeproto "github.com/sdcio/data-server/pkg/tree/importer/proto"
 	"github.com/sdcio/sdc-protos/tree_persist"
 	"google.golang.org/protobuf/proto"
 )
@@ -46,21 +49,25 @@ type LocalCache struct {
 	*cache.Cache
 }
 
-func (l *LocalCache) InstanceIntentGet(ctx context.Context, cacheName string, intentName string) (*tree_persist.Intent, error) {
+// decodeIntent unmarshals stored bytes into an IntentAdapter.
+// Running reads use the same bytes and narrow the result to ImportConfigAdapter.
+func (l *LocalCache) decodeIntent(b []byte) (importer.IntentAdapter, error) {
+	result := &tree_persist.Intent{}
+	if err := proto.Unmarshal(b, result); err != nil {
+		return nil, err
+	}
+	return treeproto.NewProtoTreeImporter(result), nil
+}
+
+func (l *LocalCache) InstanceIntentGet(ctx context.Context, cacheName string, intentName string) (importer.IntentAdapter, error) {
 	b, err := l.Cache.InstanceIntentGet(ctx, cacheName, intentName)
 	if err != nil {
 		return nil, err
 	}
-
-	result := &tree_persist.Intent{}
-	err = proto.Unmarshal(b, result)
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
+	return l.decodeIntent(b)
 }
 
-func (l *LocalCache) InstanceIntentGetAll(ctx context.Context, cacheName string, excludeIntentNames []string, intentChanOrig chan<- *tree_persist.Intent, errChanOrig chan<- error) {
+func (l *LocalCache) InstanceIntentGetAll(ctx context.Context, cacheName string, excludeIntentNames []string, intentChanOrig chan<- importer.IntentAdapter, errChanOrig chan<- error) {
 	var streamErr error
 	defer func() {
 		finishIntentStream(ctx, streamErr, intentChanOrig, errChanOrig)
@@ -76,13 +83,13 @@ func (l *LocalCache) InstanceIntentGetAll(ctx context.Context, cacheName string,
 	go l.Cache.InstanceIntentGetAll(streamCtx, cacheName, excludeIntentNames, intentChan, errChan)
 
 	for intent := range intentChan {
-		tpIntent := &tree_persist.Intent{}
-		if err := proto.Unmarshal(intent.Data(), tpIntent); err != nil {
+		adapter, err := l.decodeIntent(intent.Data())
+		if err != nil {
 			streamErr = err
 			return
 		}
 		select {
-		case intentChanOrig <- tpIntent:
+		case intentChanOrig <- adapter:
 		case <-ctx.Done():
 			streamErr = ctx.Err()
 			return
@@ -91,7 +98,7 @@ func (l *LocalCache) InstanceIntentGetAll(ctx context.Context, cacheName string,
 	streamErr = <-errChan
 }
 
-func finishIntentStream(ctx context.Context, err error, intentChan chan<- *tree_persist.Intent, errChan chan<- error) {
+func finishIntentStream(ctx context.Context, err error, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
 	defer close(intentChan)
 	defer close(errChan)
 	if err == nil {
@@ -115,4 +122,22 @@ func (l *LocalCache) InstanceIntentModify(ctx context.Context, cacheName string,
 		return err
 	}
 	return l.Cache.InstanceIntentModify(ctx, cacheName, intent.GetIntentName(), b)
+}
+
+// InstanceRunningGet loads "running" from the disk store under the running intent name.
+func (l *LocalCache) InstanceRunningGet(ctx context.Context, cacheName string) (importer.ImportConfigAdapter, error) {
+	b, err := l.Cache.InstanceIntentGet(ctx, cacheName, consts.RunningIntentName)
+	if err != nil {
+		return nil, err
+	}
+	return l.decodeIntent(b)
+}
+
+// InstanceRunningModify stores "running" on disk under the running intent name.
+func (l *LocalCache) InstanceRunningModify(ctx context.Context, cacheName string, intent *tree_persist.Intent) error {
+	b, err := proto.Marshal(intent)
+	if err != nil {
+		return err
+	}
+	return l.Cache.InstanceIntentModify(ctx, cacheName, consts.RunningIntentName, b)
 }

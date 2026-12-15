@@ -20,6 +20,8 @@ import (
 	"github.com/sdcio/data-server/pkg/pool"
 	"github.com/sdcio/data-server/pkg/tree"
 	"github.com/sdcio/data-server/pkg/tree/consts"
+	"github.com/sdcio/data-server/pkg/tree/importer"
+	treeproto "github.com/sdcio/data-server/pkg/tree/importer/proto"
 	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/sensitive"
 	treetypes "github.com/sdcio/data-server/pkg/tree/types"
@@ -75,7 +77,7 @@ func newOutcomeFixture(t *testing.T, stored ...storedIntent) *outcomeFixture {
 	ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
 	ccb.EXPECT().
 		IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- *tree_persist.Intent, errChan chan<- error) {
+		DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
 			if f.storeReadErr != nil {
 				close(intentChan)
 				errChan <- f.storeReadErr
@@ -83,17 +85,17 @@ func newOutcomeFixture(t *testing.T, stored ...storedIntent) *outcomeFixture {
 				return
 			}
 			for _, i := range storedIntents {
-				intentChan <- i
+				intentChan <- treeproto.NewProtoTreeImporter(i)
 			}
 			close(intentChan)
 			close(errChan)
 		}).AnyTimes()
-	ccb.EXPECT().IntentGet(gomock.Any(), consts.RunningIntentName).
-		DoAndReturn(func(context.Context, string) (*tree_persist.Intent, error) {
+	ccb.EXPECT().RunningGet(gomock.Any()).
+		DoAndReturn(func(context.Context) (importer.ImportConfigAdapter, error) {
 			if f.storedRunning != nil {
-				return f.storedRunning, nil
+				return treeproto.NewProtoTreeImporter(f.storedRunning), nil
 			}
-			return &tree_persist.Intent{IntentName: consts.RunningIntentName}, nil
+			return treeproto.NewProtoTreeImporter(&tree_persist.Intent{IntentName: consts.RunningIntentName}), nil
 		}).AnyTimes()
 
 	sbi := mocktarget.NewMockTarget(ctrl)
@@ -419,7 +421,7 @@ func TestTransactionSet_CommitReportsSuccessForEveryIntent(t *testing.T) {
 	f := newOutcomeFixture(t, deletedAndOrphaned...)
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
 	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed("warned")).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "deleted", true).Return(nil).Times(1)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
 
@@ -449,7 +451,7 @@ func TestTransactionSet_StoredIntentOutsideTheRequestWithOnlyWarningsIsNotReport
 	})
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
 	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed("clean")).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	intents := []*types.TransactionIntent{
 		f.intent(t, "clean", 10, `{"interface":[{"name":"ethernet-1/1","description":"clean"}]}`),
@@ -584,7 +586,7 @@ func TestTransactionSet_RunningWritebackFailureAbortsEveryIntent(t *testing.T) {
 	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed("updated")).Return(nil).Times(1)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "deleted", true).Return(nil).Times(1)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(errors.New("disk full")).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(errors.New("disk full")).Times(1)
 	before := f.syncTreeRunning(t)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), nil, time.Minute, false)
@@ -702,7 +704,7 @@ func TestTransactionSet_ReplaceSuccessReportsTheReplaceIntentWithItsWarnings(t *
 		f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{Warnings: []string{"device warns on replace"}}, nil),
 		f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil),
 	)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(2)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(2)
 	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed("clean")).Return(nil).Times(1)
 
 	intents := []*types.TransactionIntent{f.intent(t, "clean", 10, interfaceDoc("ethernet-1/1", "clean"))}
@@ -766,7 +768,7 @@ func TestTransactionSet_ReplaceDeviceRejectionFailsEveryIntent(t *testing.T) {
 func TestTransactionSet_ReplaceRunningWritebackFailureAbortsEveryIntent(t *testing.T) {
 	f := newOutcomeFixture(t, deletedAndOrphaned...)
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(errors.New("disk full")).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(errors.New("disk full")).Times(1)
 	before := f.syncTreeRunning(t)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", f.updateDeleteOrphan(t), f.replace(t, replacedDoc), time.Minute, false)
@@ -800,7 +802,7 @@ func TestTransactionSet_ReplaceIsClassifiedWithTheRestOfTheTransaction(t *testin
 				f := newOutcomeFixture(t)
 				if !dryRun {
 					f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
-					f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+					f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 				}
 				intents := []*types.TransactionIntent{
 					f.intent(t, "bad", 10, invalidPatternDoc),
@@ -823,7 +825,7 @@ func TestTransactionSet_ReplaceIsClassifiedWithTheRestOfTheTransaction(t *testin
 			f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil),
 			f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(nil, errors.New("device says no")),
 		)
-		f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+		f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 		intents := []*types.TransactionIntent{f.intent(t, "clean", 10, interfaceDoc("ethernet-1/1", "clean"))}
 
 		rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, f.replace(t, replacedDoc), time.Minute, false)
@@ -869,7 +871,7 @@ func TestTransactionSet_ReplaceIgnoresStaleContentOfTheRunningStore(t *testing.T
 	f := newOutcomeFixture(t)
 	f.storedRunning = storedIntentProto(t, f.scb, storedIntent{name: consts.RunningIntentName, priority: consts.RunningValuesPrio, doc: invalidPatternDoc})
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(2)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(2)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", nil, f.replace(t, replacedDoc), time.Minute, false)
 	if err != nil {
@@ -882,7 +884,7 @@ func TestTransactionSet_ReplaceIgnoresStaleContentOfTheRunningStore(t *testing.T
 func TestTransactionSet_ReplaceAloneCommits(t *testing.T) {
 	f := newOutcomeFixture(t)
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(2)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(2)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", nil, f.replace(t, replacedDoc), time.Minute, false)
 	if err != nil {
@@ -937,7 +939,7 @@ func TestTransactionSet_OrphanDeleteShadowingALowerIntentPushesTheLowerValue(t *
 	var got deviceChange
 	f.recordSet(t, &got)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
 	if err != nil {
@@ -966,7 +968,7 @@ func TestTransactionSet_TwoOrphanDeletesShadowingALowerIntentPushTheLowerValue(t
 	f.recordSet(t, &got)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned-1", true).Return(nil).Times(1)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned-2", true).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	intents := []*types.TransactionIntent{orphanDeleteIntent("orphaned-1", 10), orphanDeleteIntent("orphaned-2", 20)}
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, nil, time.Minute, false)
@@ -1009,7 +1011,7 @@ func TestTransactionSet_UnclaimedOrphanDeleteLeavesItsValuesInRunning(t *testing
 	f := newOutcomeFixture(t, storedIntent{name: "orphaned", priority: 10, doc: interfaceDoc("ethernet-1/1", "orphan value")})
 	f.withRunning(t, interfaceDoc("ethernet-1/1", "orphan value"))
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
 	if err != nil {
@@ -1030,7 +1032,7 @@ func TestTransactionSet_UnclaimedOrphanDeleteLeavesItsValuesInRunning(t *testing
 func TestTransactionSet_OrphanDeleteOfAnUnappliedIntentSendsNoDefaults(t *testing.T) {
 	f := newOutcomeFixture(t, storedIntent{name: "orphaned", priority: 10, doc: `{"interface":[{"name":"ethernet-1/1","admin-state":"disable"}]}`})
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
 	if err != nil {
@@ -1051,7 +1053,7 @@ func TestTransactionSet_DeleteOfChoiceContentAbsentFromTheDeviceSkipsTheDevice(t
 	f := newOutcomeFixture(t, storedIntent{name: "apn", priority: 10, doc: choiceContentDoc})
 	f.ds.sbi = nil
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "apn", true).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{deleteIntent("apn", 10)}, nil, time.Minute, false)
 	if err != nil {
@@ -1070,7 +1072,7 @@ func TestTransactionSet_DeleteOfChoiceContentOnTheDeviceDeletesIt(t *testing.T) 
 	var got deviceChange
 	f.recordSet(t, &got)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "apn", true).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{deleteIntent("apn", 10)}, nil, time.Minute, false)
 	if err != nil {
@@ -1094,7 +1096,7 @@ func TestTransactionSet_DeletingAllOfRunningStoresAnEmptyRunning(t *testing.T) {
 	var got deviceChange
 	f.recordSet(t, &got)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "deleted", true).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), gomock.Cond(func(i *tree_persist.Intent) bool {
+	f.ccb.EXPECT().RunningModify(gomock.Any(), gomock.Cond(func(i *tree_persist.Intent) bool {
 		return i.GetIntentName() == consts.RunningIntentName && i.GetPriority() == consts.RunningValuesPrio && len(i.GetRoot().GetChilds()) == 0
 	})).Return(nil).Times(1)
 
@@ -1147,7 +1149,7 @@ func TestTransactionSet_DeviceRejectionOfTheTakeoverFailsTheOrphanDelete(t *test
 func TestTransactionSet_ResentOrphanDeleteOfAGoneIntentSucceeds(t *testing.T) {
 	f := newOutcomeFixture(t)
 	f.ccb.EXPECT().IntentDelete(gomock.Any(), "orphaned", true).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{orphanDeleteIntent("orphaned", 10)}, nil, time.Minute, false)
 	if err != nil {
@@ -1177,7 +1179,7 @@ func TestTransactionSet_ExplicitDeleteAloneReachesTheDevice(t *testing.T) {
 	var got deviceChange
 	f.recordSet(t, &got)
 	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed("deleter")).Return(nil).Times(1)
-	f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 
 	rsp, err := f.ds.TransactionSet(context.Background(), "tx", []*types.TransactionIntent{explicitDeleteIntent(t, "deleter", 10, ethernet11Description)}, nil, time.Minute, false)
 	if err != nil {
@@ -1249,7 +1251,7 @@ func TestTransactionSet_TargetNotConnectedCommitsOnlyWithoutADeviceChange(t *tes
 				for _, n := range names[1:] {
 					f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(n)).Return(nil).Times(1)
 				}
-				f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+				f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 			}
 
 			rsp, err := f.ds.TransactionSet(context.Background(), "tx", intents, nil, time.Minute, false)
@@ -1314,7 +1316,7 @@ func TestTransactionSet_ErrorAfterTheReplaceReachedTheDeviceAbortsEveryIntent(t 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newOutcomeFixture(t)
-			f.ccb.EXPECT().IntentModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
+			f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(1)
 			tc.arrange(t, f)
 			intents := []*types.TransactionIntent{f.intent(t, "clean", 10, interfaceDoc("ethernet-1/1", "clean"))}
 

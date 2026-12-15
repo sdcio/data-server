@@ -15,7 +15,7 @@ import (
 	"github.com/sdcio/data-server/pkg/tree/api"
 	"github.com/sdcio/data-server/pkg/tree/api/adapter"
 	"github.com/sdcio/data-server/pkg/tree/consts"
-	treeproto "github.com/sdcio/data-server/pkg/tree/importer/proto"
+	"github.com/sdcio/data-server/pkg/tree/importer"
 	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/ops/validation"
 	"github.com/sdcio/data-server/pkg/tree/processors"
@@ -164,14 +164,14 @@ func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transa
 // cache stream, and cancels the producer when returning early.
 func forEachIntent(
 	ctx context.Context,
-	cc cache.CacheClientBound,
+	cc cache.BoundIntentReader,
 	exclude []string,
-	fn func(*tree_persist.Intent) error,
+	fn func(importer.IntentAdapter) error,
 ) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	intentChan := make(chan *tree_persist.Intent)
+	intentChan := make(chan importer.IntentAdapter)
 	errChan := make(chan error, 1)
 	go cc.IntentGetAll(ctx, exclude, intentChan, errChan)
 
@@ -191,14 +191,10 @@ func forEachIntent(
 func (d *Datastore) LoadAllButRunningIntents(ctx context.Context, root *tree.RootEntry) ([]string, error) {
 	log := logger.FromContext(ctx)
 	intentNames := []string{}
-	err := forEachIntent(ctx, d.cacheClient, []string{consts.RunningIntentName}, func(intent *tree_persist.Intent) error {
-		log.V(logger.VDebug).Info("adding intent to tree", "intent", intent.GetIntentName())
-		if log := log.V(logger.VTrace); log.Enabled() {
-			log.Info("adding intent to tree", "intent", intent.GetIntentName(), "content", utils.ProtoJSON(intent))
-		}
-		intentNames = append(intentNames, intent.GetIntentName())
-		protoLoader := treeproto.NewProtoTreeImporter(intent)
-		_, err := root.ImportConfig(ctx, nil, protoLoader, treetypes.NewUpdateInsertFlags(), d.taskPool)
+	err := forEachIntent(ctx, d.cacheClient, []string{consts.RunningIntentName}, func(intent importer.IntentAdapter) error {
+		log.V(logger.VDebug).Info("adding intent to tree", "intent", intent.GetName())
+		intentNames = append(intentNames, intent.GetName())
+		_, err := root.ImportConfig(ctx, nil, intent, treetypes.NewUpdateInsertFlags(), d.taskPool)
 		return err
 	})
 	if err != nil {
@@ -460,7 +456,7 @@ func (d *Datastore) writeBackSyncTree(ctx context.Context, updates api.LeafVaria
 		log.Info("writeback synctree", "content", utils.ProtoJSON(newRunningIntent))
 	}
 
-	if err := d.cacheClient.IntentModify(ctx, newRunningIntent); err != nil {
+	if err := d.cacheClient.RunningModify(ctx, newRunningIntent); err != nil {
 		return fmt.Errorf("failed updating the running store for %s: %w", d.Name(), err)
 	}
 	d.syncTree = newSyncTree
