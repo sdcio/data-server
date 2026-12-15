@@ -159,8 +159,7 @@ func (t *TransactionManager) rollbackLocked(ctx context.Context, trans *Transact
 	if trans.IsNoOp() {
 		return nil
 	}
-	_, err := t.rollbacker.TransactionRollback(ctx, trans.GetRollbackTransaction(), false)
-	return err
+	return t.rollbacker.TransactionRollback(ctx, trans.GetRollbackTransaction(), false)
 }
 
 // autoRollback is invoked by the timer of trans. It does nothing if trans is no longer the

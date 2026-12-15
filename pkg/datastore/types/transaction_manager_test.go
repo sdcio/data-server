@@ -17,12 +17,12 @@ type fakeRollbacker struct {
 	ctxErr chan error
 }
 
-func (f *fakeRollbacker) TransactionRollback(ctx context.Context, _ *Transaction, _ bool) (*TransactionResult, error) {
+func (f *fakeRollbacker) TransactionRollback(ctx context.Context, _ *Transaction, _ bool) error {
 	f.calls.Add(1)
 	if f.ctxErr != nil {
 		f.ctxErr <- ctx.Err()
 	}
-	return nil, f.err
+	return f.err
 }
 
 // newCommittedTransaction registers a transaction with an intent and starts its rollback timer.

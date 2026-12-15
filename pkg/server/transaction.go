@@ -3,14 +3,11 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sdcio/data-server/pkg/datastore"
 	targettypes "github.com/sdcio/data-server/pkg/datastore/target/types"
 	"github.com/sdcio/data-server/pkg/datastore/types"
-	"github.com/sdcio/data-server/pkg/tree/consts"
 	"github.com/sdcio/data-server/pkg/utils"
 	logf "github.com/sdcio/logger"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
@@ -62,127 +59,17 @@ func (s *Server) TransactionSet(ctx context.Context, req *sdcpb.TransactionSetRe
 		return nil, translateInternalToGrpcError(err)
 	}
 
-	c, rejected := convertTransactionIntents(ctx, ds, req)
+	batch, rejected := newIntentBatch(ctx, ds, req)
 	if rejected != nil {
 		log.Error(nil, "transaction failed before the datastore", "outcome", rejected.String())
 		return transactionResultToProto(rejected), nil
 	}
 
-	result, err := ds.TransactionSet(ctx, req.GetTransactionId(), c.intents, c.replace, timeout, req.GetDryRun())
+	result, err := ds.TransactionSet(ctx, req.GetTransactionId(), batch.intents, batch.replace, timeout, req.GetDryRun())
 	if err != nil {
 		return nil, translateInternalToGrpcError(err)
 	}
-	if ir, ok := result.Intents[consts.RevertRunningName]; ok && c.runningName != nil {
-		delete(result.Intents, consts.RevertRunningName)
-		result.Intents[*c.runningName] = ir
-	}
-	return transactionResultToProto(result), nil
-}
-
-// checkIntentNames rejects intents whose outcomes cannot be told apart: an
-// intent with a reserved name, two intents with the same name, or more than
-// one running intent, since the datastore knows every running intent as
-// consts.RevertRunningName.
-func checkIntentNames(intents []*sdcpb.TransactionIntent) error {
-	seen := make(map[string]struct{}, len(intents))
-	var running []string
-	for _, intent := range intents {
-		name := intent.GetIntent()
-		if slices.Contains(reservedIntentNames, name) {
-			return fmt.Errorf("reserved intent name %q", name)
-		}
-		if _, dup := seen[name]; dup {
-			return fmt.Errorf("duplicate intent name %q", name)
-		}
-		seen[name] = struct{}{}
-		if isRunningIntent(intent) {
-			running = append(running, name)
-		}
-	}
-	if len(running) > 1 {
-		return fmt.Errorf("more than one running intent: %q", running)
-	}
-	return nil
-}
-
-// isRunningIntent reports whether intent is the running intent, selected by
-// name consts.RunningIntentName or priority consts.RunningValuesPrio.
-func isRunningIntent(intent *sdcpb.TransactionIntent) bool {
-	return intent.GetPriority() == consts.RunningValuesPrio || intent.GetIntent() == consts.RunningIntentName
-}
-
-// convertedIntents are the intents of a transaction set request in datastore form.
-type convertedIntents struct {
-	intents []*types.TransactionIntent
-	replace *types.TransactionIntent
-	// runningName is the client's name for the running intent, which the
-	// datastore knows as consts.RevertRunningName; nil without one.
-	runningName *string
-}
-
-// reservedIntentNames are owner names the datastore uses internally; a client
-// intent with one of them would be confused with that owner. The running
-// intent name is not reserved: it selects the running intent.
-var reservedIntentNames = []string{
-	consts.DefaultsIntentName,
-	consts.RevertRunningName,
-	consts.ReplaceIntentName,
-	consts.UnattributedOwnerName,
-}
-
-// convertTransactionIntents converts every intent of req, including the
-// replace intent. An intent with a priority above consts.UserSettableMax or
-// content that does not convert against the schema is rejected with that
-// reason; all intents are checked, and if any is rejected the FAILED outcome
-// is returned instead of the converted intents. The running intent keeps only
-// its explicit deletes. Intent names must have passed checkIntentNames.
-func convertTransactionIntents(ctx context.Context, ds *datastore.Datastore, req *sdcpb.TransactionSetRequest) (*convertedIntents, *types.TransactionResult) {
-	c := &convertedIntents{intents: make([]*types.TransactionIntent, 0, len(req.GetIntents()))}
-	names := make([]string, 0, len(req.GetIntents())+1)
-	rejected := map[string]string{}
-
-	for _, intent := range req.GetIntents() {
-		name := intent.GetIntent()
-		names = append(names, name)
-		switch {
-		case isRunningIntent(intent):
-			ti := types.NewTransactionIntent(consts.RevertRunningName, consts.RevertRunningPrio)
-			ti.AddExplicitDeletes(intent.GetDeletes())
-			c.intents = append(c.intents, ti)
-			c.runningName = &name
-		case intent.GetPriority() > consts.UserSettableMax:
-			rejected[name] = fmt.Sprintf("user settable priority not allowed above %d", consts.UserSettableMax)
-		default:
-			ti, err := ds.SdcpbTransactionIntentToInternalTI(ctx, intent)
-			if err != nil {
-				rejected[name] = err.Error()
-				continue
-			}
-			c.intents = append(c.intents, ti)
-		}
-	}
-
-	if req.GetReplaceIntent() != nil {
-		req.ReplaceIntent.Priority = consts.ReplaceValuesPrio
-		req.ReplaceIntent.Intent = consts.ReplaceIntentName
-		names = append(names, consts.ReplaceIntentName)
-
-		ti, err := ds.SdcpbTransactionIntentToInternalTI(ctx, req.GetReplaceIntent())
-		if err != nil {
-			rejected[consts.ReplaceIntentName] = err.Error()
-		}
-		c.replace = ti
-	}
-
-	if len(rejected) == 0 {
-		return c, nil
-	}
-	result := types.NewTransactionResult()
-	for _, name := range names {
-		result.EnsureIntent(name)
-	}
-	result.FailConversion(rejected)
-	return nil, result
+	return transactionResultToProto(batch.report(result)), nil
 }
 
 // transactionResultToProto translates the datastore transaction result into the wire response.
