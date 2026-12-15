@@ -21,6 +21,7 @@ import (
 	"github.com/sdcio/data-server/pkg/tree"
 	"github.com/sdcio/data-server/pkg/tree/consts"
 	"github.com/sdcio/data-server/pkg/tree/ops"
+	"github.com/sdcio/data-server/pkg/tree/sensitive"
 	treetypes "github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils/testhelper"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
@@ -107,14 +108,15 @@ func newOutcomeFixture(t *testing.T, stored ...storedIntent) *outcomeFixture {
 	}
 
 	ds := &Datastore{
-		config:        &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
-		syncTreeMutex: &sync.RWMutex{},
-		syncTree:      syncTree,
-		taskPool:      pl,
-		cacheClient:   ccb,
-		sbi:           sbi,
-		dmutex:        &sync.Mutex{},
-		schemaClient:  scb,
+		config:             &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
+		syncTreeMutex:      &sync.RWMutex{},
+		syncTree:           syncTree,
+		taskPool:           pl,
+		cacheClient:        ccb,
+		sbi:                sbi,
+		dmutex:             &sync.Mutex{},
+		schemaClient:       scb,
+		sensitivePathIndex: sensitive.NewPathIndex(),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
 	f.ds, f.sbi, f.ccb = ds, sbi, ccb
@@ -984,7 +986,10 @@ func TestTransactionSet_TwoOrphanDeletesShadowingALowerIntentPushTheLowerValue(t
 // runningValue returns the value of the leaf at xpath in Running, or "".
 func (f *outcomeFixture) runningValue(t *testing.T, xpath string) string {
 	t.Helper()
-	running, err := f.ds.GetIntent(context.Background(), consts.RunningIntentName)
+	running, err := f.ds.GetIntent(context.Background(), GetIntentOpts{
+		IntentName:                consts.RunningIntentName,
+		NorthboundSensitivityOpts: NorthboundSensitivityOpts{IncludeSensitive: true},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
