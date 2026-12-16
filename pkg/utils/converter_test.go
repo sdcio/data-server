@@ -1089,6 +1089,62 @@ func TestGetChildRootReturnsFieldAndLeaflist(t *testing.T) {
 	}
 }
 
+func TestExpandContainerValueBareRootChildSetsOriginFromSchemaModule(t *testing.T) {
+	const wantOrigin = "mod-a"
+	scb := &testSchemaClientBound{
+		getSchemaPathFn: func(_ context.Context, path *sdcpb.Path) (*sdcpb.GetSchemaResponse, error) {
+			elems := path.GetElem()
+			if len(elems) == 2 && elems[1].GetName() == "enabled" {
+				if path.GetOrigin() != wantOrigin {
+					t.Fatalf("leaf schema lookup origin %q want %q", path.GetOrigin(), wantOrigin)
+				}
+				return &sdcpb.GetSchemaResponse{
+					Schema: &sdcpb.SchemaElem{
+						Schema: &sdcpb.SchemaElem_Field{
+							Field: &sdcpb.LeafSchema{
+								Name: "enabled",
+								Type: &sdcpb.SchemaLeafType{Type: "boolean", TypeName: "boolean"},
+							},
+						},
+					},
+				}, nil
+			}
+			if len(elems) != 1 || elems[0].GetName() != "router" {
+				t.Fatalf("unexpected schema lookup path: %s", path.String())
+			}
+			return &sdcpb.GetSchemaResponse{
+				Schema: &sdcpb.SchemaElem{
+					Schema: &sdcpb.SchemaElem_Container{
+						Container: &sdcpb.ContainerSchema{
+							Name:       "router",
+							ModuleName: wantOrigin,
+							Fields: []*sdcpb.LeafSchema{
+								{Name: "enabled", Type: &sdcpb.SchemaLeafType{Type: "boolean", TypeName: "boolean"}},
+							},
+						},
+					},
+				},
+			}, nil
+		},
+	}
+	converter := NewConverter(scb)
+	rootCS := &sdcpb.SchemaElem_Container{
+		Container: &sdcpb.ContainerSchema{Name: "__root__", Children: []string{"router"}},
+	}
+	upds, err := converter.ExpandContainerValue(context.Background(), &sdcpb.Path{}, map[string]any{
+		"router": map[string]any{"enabled": true},
+	}, rootCS)
+	if err != nil {
+		t.Fatalf("ExpandContainerValue: %v", err)
+	}
+	if len(upds) != 1 {
+		t.Fatalf("expected 1 update, got %d", len(upds))
+	}
+	if upds[0].GetPath().GetOrigin() != wantOrigin {
+		t.Fatalf("update path origin %q want %q", upds[0].GetPath().GetOrigin(), wantOrigin)
+	}
+}
+
 func TestExpandContainerValueRootChildSetsOriginOnUpdatePath(t *testing.T) {
 	const wantOrigin = "mod-a"
 	scb := &testSchemaClientBound{
