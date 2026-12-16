@@ -1,9 +1,7 @@
 package utils
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -30,28 +28,6 @@ func PathForSchemaLookup(p *sdcpb.Path) *sdcpb.Path {
 		first.Name = local
 	}
 	return lookup
-}
-
-func decodeUpdateJSON(upd *sdcpb.Update) (any, error) {
-	if upd.GetValue() == nil {
-		return nil, fmt.Errorf("decodeUpdateJSON: value is nil")
-	}
-	var raw []byte
-	switch upd.GetValue().Value.(type) {
-	case *sdcpb.TypedValue_JsonIetfVal:
-		raw = upd.GetValue().GetJsonIetfVal()
-	case *sdcpb.TypedValue_JsonVal:
-		raw = upd.GetValue().GetJsonVal()
-	default:
-		return nil, fmt.Errorf("decodeUpdateJSON: not a JSON typed value")
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, err
-	}
-	return v, nil
 }
 
 // anchorRootModuleFromJSONIETF sets Path.Origin (and path elems when empty) from
