@@ -290,7 +290,7 @@ func (s *sharedEntryAttributes) hasDeletedKey() bool {
 		return false
 	}
 	for _, k := range keys {
-		if c, exists := s.childs.GetEntry(k); exists && c.ShouldDelete() {
+		if c, exists := s.childs.GetEntry(api.LocalIdentity(k)); exists && c.ShouldDelete() {
 			return true
 		}
 	}
