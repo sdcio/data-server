@@ -392,7 +392,6 @@ func (c *Converter) ExpandContainerValue(ctx context.Context, p *sdcpb.Path, jv 
 				if err != nil {
 					return nil, err
 				}
-				anchorOriginFromSchemaOnRootChild(np, cs, rsp.GetSchema())
 				// Skip entire state sub-trees (e.g. a "state" grouping container).
 				if rsp.GetSchema().IsState() {
 					continue
@@ -601,27 +600,6 @@ func getLeafList(s string, cs *sdcpb.SchemaElem_Container) (*sdcpb.LeafListSchem
 		}
 	}
 	return nil, false
-}
-
-// anchorOriginFromSchemaOnRootChild sets Path.Origin from the defining YANG module
-// when a bare JSON key expands under __root__, so intent paths align with JSON_IETF
-// sync nodes that use the same module-qualified identity.
-func anchorOriginFromSchemaOnRootChild(np *sdcpb.Path, cs *sdcpb.SchemaElem_Container, schema *sdcpb.SchemaElem) {
-	if np == nil || cs.Container.GetName() != "__root__" || np.GetOrigin() != "" || schema == nil {
-		return
-	}
-	var mod string
-	switch s := schema.Schema.(type) {
-	case *sdcpb.SchemaElem_Container:
-		mod = s.Container.GetModuleName()
-	case *sdcpb.SchemaElem_Field:
-		mod = s.Field.GetModuleName()
-	case *sdcpb.SchemaElem_Leaflist:
-		mod = s.Leaflist.GetModuleName()
-	}
-	if mod != "" {
-		np.Origin = mod
-	}
 }
 
 func pathForChildContainer(p *sdcpb.Path, cs *sdcpb.SchemaElem_Container, jsonKey, localName string) *sdcpb.Path {
