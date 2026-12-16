@@ -32,7 +32,38 @@ func LookupChild(childs map[string]Entry, pe *sdcpb.PathElem, path *sdcpb.Path, 
 	}
 	id := NodeIdentityFromPathElem(pe, path, elemIndex)
 	child, ok := childs[id.MapKey()]
-	return child, ok
+	if ok || id.Module != "" {
+		return child, ok
+	}
+	var match Entry
+	count := 0
+	for _, c := range childs {
+		if c.Identity().Local != id.Local {
+			continue
+		}
+		match = c
+		count++
+		if count > 1 {
+			return nil, false
+		}
+	}
+	return match, count == 1
+}
+
+// ResolveChildIdentity picks the ChildMap key for a path segment under parent.
+// Bare segments at the schema root can match an existing module-qualified child.
+func ResolveChildIdentity(parent Entry, pe *sdcpb.PathElem, path *sdcpb.Path, elemIndex int) NodeIdentity {
+	id := NodeIdentityFromPathElem(pe, path, elemIndex)
+	if parent == nil || !parent.IsRoot() || id.Module != "" {
+		return id
+	}
+	if _, ok := parent.GetChildMap().GetEntry(id); ok {
+		return id
+	}
+	if child, ok := parent.GetChildMap().GetEntryByLocal(id.Local); ok {
+		return child.Identity()
+	}
+	return id
 }
 
 // MatchesPathElemPrefix reports whether a partial path segment matches this identity.

@@ -17,7 +17,7 @@ func GetOrCreateChilds(ctx context.Context, e api.Entry, path *sdcpb.Path) (api.
 	current := e
 	for i, pe := range path.Elem {
 		// Step 1: Find or create the child for the path element name
-		childID := api.NodeIdentityFromPathElem(pe, path, i)
+		childID := api.ResolveChildIdentity(current, pe, path, i)
 		newCurrent, exists := current.GetChildMap().GetEntry(childID)
 		if !exists {
 			var err error
@@ -102,7 +102,7 @@ func AddUpdateRecursiveInternal(ctx context.Context, s api.Entry, path *sdcpb.Pa
 	for name := range pe.PathElemNames() {
 		var id api.NodeIdentity
 		if first {
-			id = api.NodeIdentityFromPathElem(pe, path, idx)
+			id = api.ResolveChildIdentity(x, pe, path, idx)
 			first = false
 		} else {
 			id = api.LocalIdentity(name)

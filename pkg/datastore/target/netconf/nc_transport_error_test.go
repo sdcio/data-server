@@ -34,39 +34,12 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-// fakeTargetSource is a minimal types.TargetSource used to drive setToDevice
-// without needing a real datastore tree.
-type fakeTargetSource struct {
-	doc *etree.Document
-}
-
-func newFakeTargetSource() *fakeTargetSource {
+func newFakeNetconfPlan() *types.NetconfSetPlan {
 	doc := etree.NewDocument()
 	if err := doc.ReadFromString("<interface><name>eth0</name></interface>"); err != nil {
 		panic(err)
 	}
-	return &fakeTargetSource{doc: doc}
-}
-
-func (f *fakeTargetSource) ToJson(_ context.Context, _ bool) (any, error) { return nil, nil }
-func (f *fakeTargetSource) ToJsonIETF(_ context.Context, _ bool) (any, error) {
-	return nil, nil
-}
-
-func (f *fakeTargetSource) ToXML(_ context.Context, _, _, _, _ bool) (*etree.Document, error) {
-	return f.doc, nil
-}
-
-func (f *fakeTargetSource) ToProtoUpdates(_ context.Context, _ bool) ([]*sdcpb.Update, error) {
-	return nil, nil
-}
-
-func (f *fakeTargetSource) ToProtoDeletes(_ context.Context) ([]*sdcpb.Path, error) {
-	return nil, nil
-}
-
-func (f *fakeTargetSource) ContainsChanges(_ context.Context) (bool, error) {
-	return true, nil
+	return &types.NetconfSetPlan{Doc: doc}
 }
 
 // testSBIConfig returns a minimal SBI config good enough to let a background
@@ -183,7 +156,7 @@ func Test_ncTarget_setToDevice_EditConfig_TransportError(t *testing.T) {
 		newDriver: failingDriverFactory,
 	}
 
-	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeTargetSource())
+	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeNetconfPlan())
 	if !errors.Is(err, types.ErrNotConnected) {
 		t.Errorf("expected errors.Is(err, types.ErrNotConnected), got %v", err)
 	}
@@ -217,7 +190,7 @@ func Test_ncTarget_setToDevice_EditConfig_NonTransportError_DiscardsCandidate(t 
 		newDriver: failingDriverFactory,
 	}
 
-	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeTargetSource())
+	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeNetconfPlan())
 	if !errors.Is(err, nonTransportErr) {
 		t.Errorf("expected the original error to be returned unwrapped, got %v", err)
 	}
@@ -243,7 +216,7 @@ func Test_ncTarget_setToDevice_Commit_TransportError(t *testing.T) {
 		newDriver: failingDriverFactory,
 	}
 
-	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeTargetSource())
+	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeNetconfPlan())
 	if !errors.Is(err, types.ErrNotConnected) {
 		t.Errorf("expected errors.Is(err, types.ErrNotConnected), got %v", err)
 	}
@@ -278,7 +251,7 @@ func Test_ncTarget_setToDevice_Commit_NonTransportError_DiscardsCandidate(t *tes
 		newDriver: failingDriverFactory,
 	}
 
-	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeTargetSource())
+	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeNetconfPlan())
 	if !errors.Is(err, commitErr) {
 		t.Errorf("expected the commit error to be returned, got %v", err)
 	}
@@ -303,7 +276,7 @@ func Test_ncTarget_setToDevice_ReturnsEditAndCommitWarnings(t *testing.T) {
 
 	tr := &ncTarget{name: "dev1", driver: d, sbiConfig: testSBIConfig(), newDriver: failingDriverFactory}
 
-	rsp, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeTargetSource())
+	rsp, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeNetconfPlan())
 	if err != nil {
 		t.Fatalf("setToDevice: %v", err)
 	}
@@ -445,7 +418,7 @@ func Test_ncTarget_setToDevice_EditConfig_CapabilitiesChanged_SkipsDiscard(t *te
 	defer stop()
 	tr := &ncTarget{name: "dev1", driver: d, sbiConfig: testSBIConfig(), lifeCtx: ctx, lifeStop: stop, newDriver: failingDriverFactory}
 
-	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeTargetSource())
+	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeNetconfPlan())
 	if !errors.Is(err, types.ErrNotConnected) || !errors.Is(err, nctypes.ErrCapabilitiesChanged) {
 		t.Fatalf("expected ErrNotConnected wrapping ErrCapabilitiesChanged, got %v", err)
 	}
@@ -470,7 +443,7 @@ func Test_ncTarget_setToDevice_Commit_CapabilitiesChanged_Reconnects(t *testing.
 	defer stop()
 	tr := &ncTarget{name: "dev1", driver: d, sbiConfig: testSBIConfig(), lifeCtx: ctx, lifeStop: stop, newDriver: failingDriverFactory}
 
-	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeTargetSource())
+	_, err := tr.setToDevice(context.Background(), config.NCCommitDatastoreCandidate, newFakeNetconfPlan())
 	if !errors.Is(err, types.ErrNotConnected) || !errors.Is(err, nctypes.ErrCapabilitiesChanged) {
 		t.Fatalf("expected ErrNotConnected wrapping ErrCapabilitiesChanged, got %v", err)
 	}
@@ -831,7 +804,7 @@ func Test_Set_CandidateLocksAndUnlocks(t *testing.T) {
 			newDriver: failingDriverFactory,
 		}
 
-		_, err := tr.Set(ctx, newFakeTargetSource())
+		_, err := tr.Set(ctx, types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if !errors.Is(err, types.ErrNotConnected) {
 			t.Fatalf("Set error = %v, want ErrNotConnected", err)
 		}
@@ -854,13 +827,13 @@ func Test_Set_CandidateLocksAndUnlocks(t *testing.T) {
 			newDriver: failingDriverFactory,
 		}
 
-		if _, err := tr.Set(context.Background(), newFakeTargetSource()); err != nil {
+		if _, err := tr.Set(context.Background(), types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()}); err != nil {
 			t.Fatalf("first Set: %v", err)
 		}
 		if dev.lockedBy != lockNone {
 			t.Fatalf("candidate remained locked after first Set (lockedBy=%d)", dev.lockedBy)
 		}
-		if _, err := tr.Set(context.Background(), newFakeTargetSource()); err != nil {
+		if _, err := tr.Set(context.Background(), types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()}); err != nil {
 			t.Fatalf("second Set: %v", err)
 		}
 	})
@@ -878,7 +851,7 @@ func Test_Set_CandidateLocksAndUnlocks(t *testing.T) {
 			newDriver: failingDriverFactory,
 		}
 
-		if _, err := tr.Set(context.Background(), newFakeTargetSource()); err != nil {
+		if _, err := tr.Set(context.Background(), types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()}); err != nil {
 			t.Fatalf("Set to running failed while candidate was locked: %v", err)
 		}
 		if dev.lockedBy != lockOtherSession {
@@ -900,7 +873,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 			newDriver: failingDriverFactory,
 		}
 
-		if _, err := tr.Set(context.Background(), newFakeTargetSource()); err != nil {
+		if _, err := tr.Set(context.Background(), types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()}); err != nil {
 			t.Fatalf("Set on dirty unlocked candidate failed: %v", err)
 		}
 		if dev.candidateDirty {
@@ -928,7 +901,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 			lockRetry: testLockRetry(),
 		}
 
-		_, err := tr.Set(context.Background(), newFakeTargetSource())
+		_, err := tr.Set(context.Background(), types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if !errors.Is(err, nctypes.ErrLockHeld) {
 			t.Fatalf("Set error = %v, want ErrLockHeld", err)
 		}
@@ -959,7 +932,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 			lockRetry: testLockRetry(),
 		}
 
-		if _, err := tr.Set(context.Background(), newFakeTargetSource()); err != nil {
+		if _, err := tr.Set(context.Background(), types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()}); err != nil {
 			t.Fatalf("Set after transient lock-denied: %v", err)
 		}
 		if dev.lockAttempts != 3 {
@@ -988,7 +961,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 		start := time.Now()
-		_, err := tr.Set(ctx, newFakeTargetSource())
+		_, err := tr.Set(ctx, types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if !errors.Is(err, nctypes.ErrLockHeld) {
 			t.Fatalf("Set error = %v, want ErrLockHeld", err)
 		}
@@ -1013,7 +986,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 			lockRetry: testLockRetry(),
 		}
 
-		_, err := tr.Set(ctx, newFakeTargetSource())
+		_, err := tr.Set(ctx, types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if !errors.Is(err, types.ErrNotConnected) {
 			t.Fatalf("Set error = %v, want ErrNotConnected", err)
 		}
@@ -1051,7 +1024,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 					newDriver: failingDriverFactory,
 				}
 
-				_, err := tr.Set(ctx, newFakeTargetSource())
+				_, err := tr.Set(ctx, types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 				if !errors.Is(err, types.ErrNotConnected) {
 					t.Fatalf("Set error = %v, want ErrNotConnected", err)
 				}
@@ -1080,7 +1053,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 			newDriver: failingDriverFactory,
 		}
 
-		_, err := tr.Set(context.Background(), newFakeTargetSource())
+		_, err := tr.Set(context.Background(), types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if !errors.Is(err, retryErr) {
 			t.Fatalf("Set error = %v, want %v", err, retryErr)
 		}
@@ -1102,7 +1075,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 			newDriver: failingDriverFactory,
 		}
 
-		_, err := tr.Set(context.Background(), newFakeTargetSource())
+		_, err := tr.Set(context.Background(), types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if err == nil {
 			t.Fatal("expected Set error when both Lock and pre-lock Discard fail")
 		}
@@ -1131,7 +1104,7 @@ func Test_Set_DirtyCandidateRecoveryAndLockHeld(t *testing.T) {
 			newDriver: failingDriverFactory,
 		}
 
-		_, err := tr.Set(ctx, newFakeTargetSource())
+		_, err := tr.Set(ctx, types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if !errors.Is(err, types.ErrNotConnected) {
 			t.Fatalf("Set error = %v, want ErrNotConnected", err)
 		}
@@ -1162,7 +1135,7 @@ func Test_Set_RetiresPoisonedSessionOnFailedDiscardOrUnlock(t *testing.T) {
 			newDriver: func(*config.SBI) (Driver, error) { return fresh, nil },
 		}
 
-		_, err := tr.Set(ctx, newFakeTargetSource())
+		_, err := tr.Set(ctx, types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if !errors.Is(err, commitErr) {
 			t.Fatalf("Set error = %v, want %v", err, commitErr)
 		}
@@ -1186,7 +1159,7 @@ func Test_Set_RetiresPoisonedSessionOnFailedDiscardOrUnlock(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
-		if _, err := tr.Set(ctx, newFakeTargetSource()); err != nil {
+		if _, err := tr.Set(ctx, types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()}); err != nil {
 			t.Fatalf("Set on reconnected fresh session failed: %v", err)
 		}
 		if !strings.Contains(fresh.running, "eth0") {
@@ -1211,7 +1184,7 @@ func Test_Set_RetiresPoisonedSessionOnFailedDiscardOrUnlock(t *testing.T) {
 			newDriver: failingDriverFactory,
 		}
 
-		_, err := tr.Set(ctx, newFakeTargetSource())
+		_, err := tr.Set(ctx, types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if !errors.Is(err, editErr) {
 			t.Fatalf("Set error = %v, want %v", err, editErr)
 		}
@@ -1247,7 +1220,7 @@ func Test_Set_RetiresPoisonedSessionOnFailedDiscardOrUnlock(t *testing.T) {
 			newDriver: failingDriverFactory,
 		}
 
-		rsp, err := tr.Set(ctx, newFakeTargetSource())
+		rsp, err := tr.Set(ctx, types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if err != nil {
 			t.Fatalf("Set failed after Commit already succeeded: %v", err)
 		}
@@ -1298,7 +1271,7 @@ func Test_Set_RetiresPoisonedSessionOnFailedDiscardOrUnlock(t *testing.T) {
 		}
 
 		start := time.Now()
-		_, err := tr.Set(ctx, newFakeTargetSource())
+		_, err := tr.Set(ctx, types.SouthboundSetPlan{Netconf: newFakeNetconfPlan()})
 		if !errors.Is(err, editErr) || errors.Is(err, types.ErrNotConnected) {
 			t.Fatalf("Set error = %v, want unwrapped %v", err, editErr)
 		}

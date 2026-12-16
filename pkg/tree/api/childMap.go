@@ -63,6 +63,29 @@ func (c *ChildMap) GetEntry(id NodeIdentity) (e Entry, exists bool) {
 	return e, exists
 }
 
+// GetEntryByLocal returns the sole direct child with the given YANG local name.
+// It returns exists=false when no child matches or when more than one module owns that local name.
+func (c *ChildMap) GetEntryByLocal(local string) (e Entry, exists bool) {
+	if local == "" {
+		return nil, false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var found Entry
+	count := 0
+	for _, child := range c.c {
+		if child.Identity().Local != local {
+			continue
+		}
+		found = child
+		count++
+		if count > 1 {
+			return nil, false
+		}
+	}
+	return found, count == 1
+}
+
 func (c *ChildMap) GetAllSorted() []Entry {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
