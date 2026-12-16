@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"

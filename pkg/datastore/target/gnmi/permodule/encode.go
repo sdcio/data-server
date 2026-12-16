@@ -220,7 +220,7 @@ func mergeDeletes(
 	scb schemaClient.SchemaClientBound,
 	entry api.Entry,
 ) ([]*sdcpb.Path, error) {
-	rawDeletes, err := ops.GetDeletes(entry, true)
+	rawDeletes, err := ops.GetDeletes(entry)
 	if err != nil {
 		return nil, fmt.Errorf("permodule: collect deletes: %w", err)
 	}
