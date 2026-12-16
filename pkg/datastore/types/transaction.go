@@ -132,7 +132,7 @@ func (t *Transaction) IntentCount() int {
 func (t *Transaction) GetRollbackTransaction() *Transaction {
 	tr := NewTransaction(t.GetTransactionId()+" - Rollback", t.transactionManager)
 	for _, v := range t.oldIntents {
-		tr.AddTransactionIntent(v, TransactionIntentNew)
+		_ = tr.AddTransactionIntent(v, TransactionIntentNew)
 	}
 	tr.isRollback = true
 	return tr
