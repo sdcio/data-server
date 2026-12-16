@@ -54,11 +54,10 @@ func (c *Converter) ExpandUpdate(ctx context.Context, upd *sdcpb.Update) ([]*sdc
 		switch upd.GetValue().Value.(type) {
 		case *sdcpb.TypedValue_JsonIetfVal, *sdcpb.TypedValue_JsonVal:
 			var err error
-			jsonDecoded, err = decodeUpdateJSON(upd)
+			jsonDecoded, hasJSON, err = decodeJSONValue(upd.GetValue())
 			if err != nil {
 				return nil, err
 			}
-			hasJSON = true
 			if m, ok := jsonDecoded.(map[string]any); ok {
 				if err := anchorRootModuleFromJSONIETF(upd.GetPath(), m); err != nil {
 					return nil, err
