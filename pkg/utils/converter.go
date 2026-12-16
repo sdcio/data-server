@@ -58,15 +58,18 @@ func (c *Converter) ExpandUpdate(ctx context.Context, upd *sdcpb.Update) ([]*sdc
 			if err != nil {
 				return nil, err
 			}
-			if m, ok := jsonDecoded.(map[string]any); ok {
-				if err := anchorRootModuleFromJSONIETF(upd.GetPath(), m); err != nil {
-					return nil, err
-				}
-			}
 		}
 	}
 
 	lookupPath := PathForSchemaLookup(upd.GetPath())
+	if hasJSON {
+		if m, ok := jsonDecoded.(map[string]any); ok {
+			lookupPath = proto.Clone(lookupPath).(*sdcpb.Path)
+			if err := anchorRootModuleFromJSONIETF(lookupPath, m); err != nil {
+				return nil, err
+			}
+		}
+	}
 	rsp, err := c.schemaClientBound.GetSchemaSdcpbPath(ctx, lookupPath)
 	if err != nil {
 		LogIngressExpandFailure(ctx, upd, jsonDecoded, err)
@@ -363,7 +366,11 @@ func (c *Converter) ExpandContainerValue(ctx context.Context, p *sdcpb.Path, jv 
 			case string: // child container
 				// log.Debugf("handling child container %s", item)
 				np := pathForChildContainer(p, cs, k, item)
-				rsp, err := c.schemaClientBound.GetSchemaSdcpbPath(ctx, PathForSchemaLookup(np))
+				childID := parseJSONIETFKey(k)
+				if childID.local == "" {
+					childID.local = item
+				}
+				rsp, err := c.schemaClientBound.GetSchemaSdcpbPath(ctx, schemaLookupPathForJSON(np, childID, cs.Container.GetName() == "__root__"))
 				if err != nil {
 					return nil, err
 				}
@@ -584,8 +591,15 @@ func pathForChildContainer(p *sdcpb.Path, cs *sdcpb.SchemaElem_Container, jsonKe
 		id.local = localName
 	}
 	np.Elem = append(np.Elem, &sdcpb.PathElem{Name: id.local})
-	applyModuleToSchemaLookupPath(np, id, cs.Container.GetName() == "__root__")
 	return np
+}
+
+// schemaLookupPathForJSON returns a path for schema-server lookup with module
+// hints applied; tree updates use bare local paths without Origin set here.
+func schemaLookupPathForJSON(p *sdcpb.Path, id jsonIETFChildIdentity, parentIsRoot bool) *sdcpb.Path {
+	lookup := PathForSchemaLookup(proto.Clone(p).(*sdcpb.Path))
+	applyModuleToSchemaLookupPath(lookup, id, parentIsRoot)
+	return lookup
 }
 
 // jsonIETFChildIdentity mirrors tree/api.NodeIdentity for JSON_IETF keys (utils cannot import api: import cycle).

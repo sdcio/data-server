@@ -1134,8 +1134,8 @@ func TestExpandContainerValueRootChildSetsOriginOnUpdatePath(t *testing.T) {
 		t.Fatalf("expected 1 update, got %d", len(upds))
 	}
 	p := upds[0].GetPath()
-	if p.GetOrigin() != wantOrigin {
-		t.Fatalf("update path origin %q want %q", p.GetOrigin(), wantOrigin)
+	if p.GetOrigin() != "" {
+		t.Fatalf("update path origin %q want empty (module is for schema lookup only)", p.GetOrigin())
 	}
 	elems := p.GetElem()
 	if len(elems) != 2 || elems[0].GetName() != "router" || elems[1].GetName() != "enabled" {
@@ -1150,8 +1150,8 @@ func TestPathForChildContainerNestedModulePrefix(t *testing.T) {
 	cs := &sdcpb.SchemaElem_Container{Container: &sdcpb.ContainerSchema{Name: "parent"}}
 	np := pathForChildContainer(parent, cs, "mod-a:child", "child")
 	last := np.Elem[len(np.Elem)-1]
-	if last.GetName() != "mod-a:child" {
-		t.Fatalf("nested child path elem %q want mod-a:child", last.GetName())
+	if last.GetName() != "child" {
+		t.Fatalf("nested child path elem %q want bare local child", last.GetName())
 	}
 	if np.GetOrigin() != "" {
 		t.Fatalf("nested path must not set origin, got %q", np.GetOrigin())
