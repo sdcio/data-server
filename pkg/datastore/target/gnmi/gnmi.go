@@ -223,7 +223,7 @@ func (t *gnmiTarget) Set(ctx context.Context, plan targetTypes.SouthboundSetPlan
 	log.V(logf.VDebug).Info("gnmi request", "raw-request", utils.ProtoJSON(setReq))
 
 	var rsp *gnmi.SetResponse
-	err = t.lockRetry.Do(ctx, func() error {
+	err := t.lockRetry.Do(ctx, func() error {
 		var setErr error
 		rsp, setErr = t.target.Set(ctx, setReq)
 		return classifySetError(setErr)
