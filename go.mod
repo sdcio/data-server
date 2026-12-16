@@ -24,7 +24,7 @@ require (
 	github.com/sdcio/logger v0.0.4
 	github.com/sdcio/schema-server v0.0.36-0.20261216091608-2e3b9e98f956
 	github.com/sdcio/sdc-protos v0.0.57
-	github.com/sdcio/yang-parser v0.0.12
+	github.com/sdcio/yang-parser v0.0.13-0.20260901111656-ee8fd4a9f2fd
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/stretchr/testify v1.12.1

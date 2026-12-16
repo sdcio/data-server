@@ -300,7 +300,7 @@ func newStreamSyncForTest(t *testing.T, ctx context.Context, paths []string) (*S
 		errChan:  make(chan error, 1),
 	}
 
-	ss := NewStreamSync(ctx, target, &config.SyncProtocol{
+	ss := NewStreamSync(ctx, target, "", &config.SyncProtocol{
 		Name:  "test",
 		Paths: paths,
 		Mode:  "on-change",

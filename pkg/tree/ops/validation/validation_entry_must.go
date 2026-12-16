@@ -37,19 +37,19 @@ func validateMustStatements(ctx context.Context, e api.Entry, resultChan chan<- 
 	if containerSchema := e.GetSchema().GetContainer(); containerSchema != nil {
 		if level := len(containerSchema.GetKeys()); level > 0 {
 			descendKeyLevels(e, level, func(instance api.Entry) {
-				evaluateMustStatements(ctx, instance, mustStatements, resultChan, stats)
+				evaluateMustStatements(ctx, instance, true, mustStatements, resultChan, stats)
 			})
 			return
 		}
 	}
 
-	evaluateMustStatements(ctx, e, mustStatements, resultChan, stats)
+	evaluateMustStatements(ctx, e, e.GetSchema().GetContainer() != nil, mustStatements, resultChan, stats)
 }
 
 // evaluateMustStatements evaluates mustStatements with e as the xpath context node. e must
 // already be a resolved instance (or a non-list schema node, which is inherently an "instance" of
 // itself) - never a list's key-level node.
-func evaluateMustStatements(ctx context.Context, e api.Entry, mustStatements []*sdcpb.MustStatement, resultChan chan<- *types.ValidationResultEntry, stats *types.ValidationStats) {
+func evaluateMustStatements(ctx context.Context, e api.Entry, isContainer bool, mustStatements []*sdcpb.MustStatement, resultChan chan<- *types.ValidationResultEntry, stats *types.ValidationStats) {
 	log := logf.FromContext(ctx)
 
 	for _, must := range mustStatements {
@@ -87,7 +87,7 @@ func evaluateMustStatements(ctx context.Context, e api.Entry, mustStatements []*
 			}
 			// a must on a container or list concerns the content below it, a must on a leaf its value
 			owners := findingOwners(e)
-			if e.GetSchema().GetContainer() == nil {
+			if !isContainer {
 				owners = leafOwners(e, e.GetLeafVariants().GetRemaining())
 			}
 			sendToOwners(resultChan, owners, err, types.ValidationResultEntryTypeError)
