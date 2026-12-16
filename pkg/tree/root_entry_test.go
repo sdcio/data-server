@@ -48,7 +48,7 @@ func TestRootEntry_TreeExport(t *testing.T) {
 			sharedEntryAttributes: func() *sharedEntryAttributes {
 				result := &sharedEntryAttributes{
 					parent:       nil,
-					pathElemName: "",
+					identity: api.LocalIdentity(""),
 					childs:       api.NewChildMap(),
 					schemaMutex:  sync.RWMutex{},
 					cacheMutex:   sync.Mutex{},
@@ -96,7 +96,7 @@ func TestRootEntry_TreeExport(t *testing.T) {
 				// create root sharedEntryAttributes
 				result := &sharedEntryAttributes{
 					parent:       nil,
-					pathElemName: "",
+					identity: api.LocalIdentity(""),
 					childs:       api.NewChildMap(),
 					schemaMutex:  sync.RWMutex{},
 					cacheMutex:   sync.Mutex{},
@@ -107,7 +107,7 @@ func TestRootEntry_TreeExport(t *testing.T) {
 				// create /interface sharedEntryAttributes
 				interf := &sharedEntryAttributes{
 					parent:       result,
-					pathElemName: "interface",
+					identity: api.LocalIdentity("interface"),
 					childs:       api.NewChildMap(),
 					schemaMutex:  sync.RWMutex{},
 					cacheMutex:   sync.Mutex{},
@@ -161,7 +161,7 @@ func TestRootEntry_TreeExport(t *testing.T) {
 				// create root sharedEntryAttributes
 				result := &sharedEntryAttributes{
 					parent:       nil,
-					pathElemName: "",
+					identity: api.LocalIdentity(""),
 					childs:       api.NewChildMap(),
 					schemaMutex:  sync.RWMutex{},
 					cacheMutex:   sync.Mutex{},
@@ -172,7 +172,7 @@ func TestRootEntry_TreeExport(t *testing.T) {
 				// create /interface sharedEntryAttributes
 				interf := &sharedEntryAttributes{
 					parent:       result,
-					pathElemName: "interface",
+					identity: api.LocalIdentity("interface"),
 					childs:       api.NewChildMap(),
 					schemaMutex:  sync.RWMutex{},
 					cacheMutex:   sync.Mutex{},
@@ -205,7 +205,7 @@ func TestRootEntry_TreeExport(t *testing.T) {
 				// create /system sharedEntryAttributes
 				system := &sharedEntryAttributes{
 					parent:       result,
-					pathElemName: "system",
+					identity: api.LocalIdentity("system"),
 					childs:       api.NewChildMap(),
 					schemaMutex:  sync.RWMutex{},
 					cacheMutex:   sync.Mutex{},
@@ -259,7 +259,7 @@ func TestRootEntry_TreeExport(t *testing.T) {
 				// create root sharedEntryAttributes
 				result := &sharedEntryAttributes{
 					parent:       nil,
-					pathElemName: "",
+					identity: api.LocalIdentity(""),
 					childs:       api.NewChildMap(),
 					schemaMutex:  sync.RWMutex{},
 					cacheMutex:   sync.Mutex{},
@@ -270,7 +270,7 @@ func TestRootEntry_TreeExport(t *testing.T) {
 				// create /interface sharedEntryAttributes
 				interf := &sharedEntryAttributes{
 					parent:       result,
-					pathElemName: "interface",
+					identity: api.LocalIdentity("interface"),
 					childs:       api.NewChildMap(),
 					schemaMutex:  sync.RWMutex{},
 					cacheMutex:   sync.Mutex{},
@@ -494,7 +494,7 @@ func TestRootEntry_AddUpdatesRecursive(t *testing.T) {
 			name: "simple add",
 			fields: fields{
 				sharedEntryAttributes: func(t *testing.T) *sharedEntryAttributes {
-					s, err := NewSharedEntryAttributes(ctx, nil, "", tc)
+					s, err := NewSharedEntryAttributes(ctx, nil, api.LocalIdentity(""), tc)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -534,7 +534,7 @@ func TestRootEntry_AddUpdatesRecursive(t *testing.T) {
 				flags: types.NewUpdateInsertFlags(),
 			},
 			want: func(t *testing.T) *RootEntry {
-				s, err := NewSharedEntryAttributes(ctx, nil, "", tc)
+				s, err := NewSharedEntryAttributes(ctx, nil, api.LocalIdentity(""), tc)
 				if err != nil {
 					t.Fatal(err)
 				}
