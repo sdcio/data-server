@@ -20,7 +20,7 @@ var (
 
 	_ IntentReader      = (*LocalCache)(nil)
 	_ IntentWriter      = (*LocalCache)(nil)
-	_ RunningStore      = (*LocalCache)(nil)
+	_ RunningPersister  = (*LocalCache)(nil)
 	_ InstanceLifecycle = (*LocalCache)(nil)
 )
 
@@ -29,7 +29,7 @@ var (
 type composedClient interface {
 	IntentReader
 	IntentWriter
-	RunningStore
+	RunningPersister
 	InstanceLifecycle
 }
 
@@ -42,14 +42,14 @@ var (
 
 	_ BoundIntentReader      = (*CacheClientBoundImpl)(nil)
 	_ BoundIntentWriter      = (*CacheClientBoundImpl)(nil)
-	_ BoundRunningStore      = (*CacheClientBoundImpl)(nil)
+	_ BoundRunningPersister  = (*CacheClientBoundImpl)(nil)
 	_ BoundInstanceLifecycle = (*CacheClientBoundImpl)(nil)
 )
 
 type composedCacheClientBound interface {
 	BoundIntentReader
 	BoundIntentWriter
-	BoundRunningStore
+	BoundRunningPersister
 	BoundInstanceLifecycle
 }
 

@@ -20,7 +20,6 @@ import (
 	"github.com/sdcio/data-server/pkg/tree/ops/validation"
 	"github.com/sdcio/data-server/pkg/tree/processors"
 	treetypes "github.com/sdcio/data-server/pkg/tree/types"
-	"github.com/sdcio/data-server/pkg/utils"
 	"github.com/sdcio/logger"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
 	"github.com/sdcio/sdc-protos/tree_persist"
@@ -416,12 +415,10 @@ func isRequestLevelDeviceError(err error) bool {
 	return errors.Is(err, targettypes.ErrNotConnected) || errors.Is(err, targettypes.ErrDeviceLocked)
 }
 
-// writeBackSyncTree applies updates and deletes as running to the syncTree and
-// writes the result to the running store. The changes are made on a copy that
-// replaces the syncTree only once the running store is written, so on error
-// the syncTree is unchanged.
+// writeBackSyncTree applies updates and deletes as running to a copy of the
+// syncTree and commits it through commitRunning, so on error the syncTree is
+// unchanged.
 func (d *Datastore) writeBackSyncTree(ctx context.Context, updates api.LeafVariantSlice, deletes treetypes.DeleteEntriesList) error {
-	log := logger.FromContext(ctx)
 	runningUpdates := updates.ToUpdateSlice().CopyWithNewOwnerAndPrio(consts.RunningIntentName, consts.RunningValuesPrio)
 
 	d.syncTreeMutex.Lock()
@@ -442,26 +439,7 @@ func (d *Datastore) writeBackSyncTree(ctx context.Context, updates api.LeafVaria
 		return err
 	}
 
-	newRunningIntent, err := ops.TreeExport(newSyncTree.Entry, consts.RunningIntentName, consts.RunningValuesPrio, false)
-	switch {
-	case errors.Is(err, ops.ErrorIntentNotPresent):
-		// the transaction deleted all of running; the replace path reads the
-		// store, so the empty running is stored rather than the old content kept
-		newRunningIntent = &tree_persist.Intent{IntentName: consts.RunningIntentName, Priority: consts.RunningValuesPrio}
-	case err != nil:
-		return err
-	}
-
-	// conditional trace logging
-	if log := log.V(logger.VTrace); log.Enabled() {
-		log.Info("writeback synctree", "content", utils.ProtoJSON(newRunningIntent))
-	}
-
-	if err := d.cacheClient.RunningModify(ctx, newRunningIntent); err != nil {
-		return fmt.Errorf("failed updating the running store for %s: %w", d.Name(), err)
-	}
-	d.syncTree = newSyncTree
-	return nil
+	return d.commitRunning(ctx, newSyncTree)
 }
 
 // TransactionSet applies transactionIntents (and replaceIntent, if set) as one

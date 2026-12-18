@@ -26,10 +26,16 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 
 	defer syncTreeUnlock()
 
+	// mutate a copy; it replaces the syncTree only once commitRunning persists it
+	newSyncTree, err := d.syncTree.DeepCopy(ctx)
+	if err != nil {
+		return err
+	}
+
 	// create a virtual task pool for delete operations
 	for _, delete := range deletes {
 		// navigate to delete path
-		deleteRoot, err := ops.NavigateSdcpbPath(ctx, d.syncTree.Entry, delete)
+		deleteRoot, err := ops.NavigateSdcpbPath(ctx, newSyncTree.Entry, delete)
 		switch {
 		case errors.Is(err, ops.ErrNavigateSdcpbPathNotFound):
 			log.V(logger.VDebug).Info("skipping delete config subtree from internal running with no content", "path", delete.ToXPath(false))
@@ -54,7 +60,7 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 
 	// import new config if provided
 	if importer != nil {
-		_, err := d.syncTree.ImportConfig(ctx, &sdcpb.Path{}, importer, treetypes.NewUpdateInsertFlags(), d.taskPool)
+		_, err := newSyncTree.ImportConfig(ctx, &sdcpb.Path{}, importer, treetypes.NewUpdateInsertFlags(), d.taskPool)
 		if err != nil {
 			return err
 		}
@@ -62,7 +68,7 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 
 	// run remove deleted processor to clean up entries marked as deleted by owner
 	rdp := processors.NewRemoveDeletedProcessor(&processors.RemoveDeletedProcessorParams{Owner: consts.RunningIntentName})
-	err := rdp.Run(d.syncTree.Entry, d.taskPool)
+	err = rdp.Run(newSyncTree.Entry, d.taskPool)
 	if err != nil {
 		return err
 	}
@@ -86,7 +92,7 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 
 	// conditional trace logging
 	if log := log.V(logger.VTrace); log.Enabled() {
-		treeExport, err := ops.TreeExport(d.syncTree.Entry, consts.RunningIntentName, consts.RunningValuesPrio, false)
+		treeExport, err := ops.TreeExport(newSyncTree.Entry, consts.RunningIntentName, consts.RunningValuesPrio, false)
 		if err == nil {
 			log.Info("synctree after sync apply", "content", utils.ProtoJSON(treeExport))
 		}
@@ -95,8 +101,12 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 	// run reset flags processor to reset flags
 	resetFlagsProcessorParams := &processors.ResetFlagsProcessorParams{DeleteFlag: true, NewFlag: true, UpdateFlag: true}
 	rfp := processors.NewResetFlagsProcessor(resetFlagsProcessorParams)
-	err = rfp.Run(d.syncTree.Entry, d.taskPool)
+	err = rfp.Run(newSyncTree.Entry, d.taskPool)
 	if err != nil {
+		return err
+	}
+
+	if err := d.commitRunning(ctx, newSyncTree); err != nil {
 		return err
 	}
 

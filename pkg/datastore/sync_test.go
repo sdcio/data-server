@@ -3,10 +3,12 @@ package datastore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/openconfig/ygot/ygot"
@@ -146,6 +148,7 @@ func TestApplyToRunning(t *testing.T) {
 			wantErr: false,
 			cacheClientFunc: func(ctrl *gomock.Controller) *mockcacheclient.MockCacheClientBound {
 				ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+				ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(nil).Times(1)
 				ccb.EXPECT().
 					IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 					DoAndReturn(func(ctx context.Context, excludeIntentNames []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
@@ -256,6 +259,7 @@ func TestApplyToRunning(t *testing.T) {
 			wantErr: false,
 			cacheClientFunc: func(ctrl *gomock.Controller) *mockcacheclient.MockCacheClientBound {
 				ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+				ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(nil).Times(1)
 				ccb.EXPECT().
 					IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 					DoAndReturn(func(ctx context.Context, excludeIntentNames []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
@@ -368,6 +372,7 @@ func TestApplyToRunning(t *testing.T) {
 			wantErr: false,
 			cacheClientFunc: func(ctrl *gomock.Controller) *mockcacheclient.MockCacheClientBound {
 				ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+				ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(nil).Times(1)
 				ccb.EXPECT().
 					IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 					DoAndReturn(func(ctx context.Context, excludeIntentNames []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
@@ -433,18 +438,18 @@ func TestApplyToRunning(t *testing.T) {
 				t.Fatalf("failed to finish insertion phase: %v", err)
 			}
 
-			fmt.Println(syncTree.String())
+			fmt.Println(datastore.syncTree.String())
 
 			resetFlagsProcessorParams := &processors.ResetFlagsProcessorParams{NewFlag: true, UpdateFlag: true}
 			rpf := processors.NewResetFlagsProcessor(resetFlagsProcessorParams)
-			err = rpf.Run(syncTree.Entry, datastore.taskPool)
+			err = rpf.Run(datastore.syncTree.Entry, datastore.taskPool)
 			if err != nil {
 				t.Fatalf("failed to reset flags: %v", err)
 			}
 
 			fmt.Println("Adjusted flags count:", rpf.GetAdjustedFlagsCount())
 
-			if diff := cmp.Diff(resultRoot.String(), syncTree.String()); diff != "" {
+			if diff := cmp.Diff(resultRoot.String(), datastore.syncTree.String()); diff != "" {
 				t.Errorf("mismatch (-want +got):\n%s", diff)
 			}
 		})
@@ -593,5 +598,59 @@ func TestPerformRevert_AppliesWhenDatastoreUnlocked(t *testing.T) {
 
 	if err := f.ds.performRevert(context.Background(), f.revertTree); err != nil {
 		t.Fatalf("performRevert() error = %v, want nil", err)
+	}
+}
+
+// A sync whose running write fails must leave the syncTree as it was: the
+// changes are made on a copy that only replaces the syncTree once persisted.
+func TestApplyToRunning_PersistFailureLeavesSyncTreeUnchanged(t *testing.T) {
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+
+	sc, schema, err := testhelper.InitSDCIOSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	pl := pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))
+
+	syncTree, err := tree.NewTreeRoot(ctx, tree.NewTreeContext(scb, pl))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, err := types.ExpandAndConvertIntent(ctx, scb, consts.RunningIntentName, consts.RunningValuesPrio, []*sdcpb.Update{{
+		Path:  &sdcpb.Path{},
+		Value: &sdcpb.TypedValue{Value: &sdcpb.TypedValue_JsonVal{JsonVal: []byte(interfaceDoc("ethernet-1/1", "before"))}},
+	}}, time.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syncTree.AddUpdatesRecursive(ctx, updates, types.NewUpdateInsertFlags()); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncTree.FinishInsertionPhase(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := syncTree.String()
+
+	ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+	ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(errors.New("disk full")).Times(1)
+
+	d := &Datastore{
+		config:        &config.DatastoreConfig{Name: "ds1"},
+		syncTreeMutex: &sync.RWMutex{},
+		syncTree:      syncTree,
+		taskPool:      pl,
+		cacheClient:   ccb,
+	}
+	deleteAll := []*sdcpb.Path{{Elem: []*sdcpb.PathElem{}}}
+	if err := d.ApplyToRunning(ctx, deleteAll, nil); err == nil {
+		t.Fatal("ApplyToRunning() error = nil, want the persist failure")
+	}
+	if d.syncTree != syncTree {
+		t.Error("syncTree was replaced despite the failed persist")
+	}
+	if got := d.syncTree.String(); got != before {
+		t.Errorf("syncTree changed after failed persist:\n%s", cmp.Diff(before, got))
 	}
 }
