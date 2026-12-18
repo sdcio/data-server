@@ -650,7 +650,7 @@ func TestTransactionSet_IntentDeleteFailureHardFailsTransaction(t *testing.T) {
 		sbi:                sbi,
 		dmutex:             &sync.Mutex{},
 		schemaClient:       scb,
-		sensitivePathIndex: sensitive.NewPathIndex(),
+		sensitivity: newNorthboundSensitivity(),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds))
 
@@ -748,7 +748,7 @@ func TestTransactionRollback_RestoresDeletedIntent(t *testing.T) {
 		sbi:                sbi,
 		dmutex:             &sync.Mutex{},
 		schemaClient:       scb,
-		sensitivePathIndex: sensitive.NewPathIndex(),
+		sensitivity: newNorthboundSensitivity(),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds))
 
@@ -858,7 +858,7 @@ func TestConfigServerBackend_DeleteApply_NoRehydration(t *testing.T) {
 		sbi:                sbi,
 		dmutex:             &sync.Mutex{},
 		schemaClient:       scb,
-		sensitivePathIndex: sensitive.NewPathIndex(),
+		sensitivity: newNorthboundSensitivity(),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds))
 
