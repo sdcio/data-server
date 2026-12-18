@@ -617,14 +617,14 @@ func TestPerformRevert_DeleteAfterRevertRemovesRevertedConfig(t *testing.T) {
 	if err := tr.AddTransactionIntent(ti, dstypes.TransactionIntentNew); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := f.ds.lowlevelTransactionSet(ctx, tr, true)
-	if err != nil {
+	outcome := newTransactionOutcome(tr)
+	if err := f.ds.lowlevelTransactionSet(ctx, tr, outcome, true); err != nil {
 		t.Fatalf("lowlevelTransactionSet() error = %v", err)
 	}
 
 	want := []string{"/interface[name=ethernet-1/1]"}
-	got := make([]string, 0, len(resp.GetDelete()))
-	for _, p := range resp.GetDelete() {
+	got := make([]string, 0, len(outcome.result.Delete))
+	for _, p := range outcome.result.Delete {
 		got = append(got, p.ToXPath(false))
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
