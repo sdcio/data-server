@@ -44,7 +44,7 @@ START:
 			time.Sleep(time.Second)
 			goto START
 		}
-	case "config-server":
+	case config.CacheTypeConfigServer:
 		err = s.createConfigServerCacheClient(ctx)
 		if err != nil {
 			log.Error(err, "failed to initialize a config-server cache client")
@@ -78,6 +78,7 @@ func (s *Server) createConfigServerCacheClient(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.cacheConn = cc
 	reader := configserver.NewGRPCConfigReader(cc)
 	s.cacheClient = cache.NewConfigServerClient(reader)
 	log.Info("config-server cache client created")

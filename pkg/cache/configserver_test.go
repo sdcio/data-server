@@ -199,8 +199,12 @@ func TestConfigServerCache_InstanceIntentGetAll_ContextCancelled(t *testing.T) {
 	if _, open := <-intentChan; open {
 		t.Error("intentChan should be closed after ctx cancellation")
 	}
+	err, open := <-errChan
+	if !open || !errors.Is(err, context.Canceled) {
+		t.Errorf("errChan first read = (%v, %v), want (context.Canceled, true)", err, open)
+	}
 	if _, open := <-errChan; open {
-		t.Error("errChan should be closed after ctx cancellation")
+		t.Error("errChan should be closed after emitting ctx.Err()")
 	}
 }
 

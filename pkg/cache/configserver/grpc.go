@@ -16,6 +16,7 @@ package configserver
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/sdcio/sdc-protos/config_read"
 	"google.golang.org/grpc"
@@ -66,10 +67,13 @@ func (r *GRPCConfigReader) Get(ctx context.Context, target Target, name string) 
 		Name:            name,
 	})
 	if err != nil {
-		if status.Code(err) == codes.NotFound {
-			return nil, ErrNotFound
+		if st, ok := status.FromError(err); ok && st.Code() == codes.NotFound {
+			return nil, fmt.Errorf("%w: %v", ErrNotFound, err)
 		}
 		return nil, err
+	}
+	if rsp.GetConfig() == nil {
+		return nil, fmt.Errorf("config-server Get(%s/%s, %q): empty config entry", target.Namespace, target.Name, name)
 	}
 	return documentFromEntry(rsp.GetConfig()), nil
 }

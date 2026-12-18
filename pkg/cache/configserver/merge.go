@@ -59,7 +59,21 @@ func mergeConfigBlobs(blobs []*ConfigBlob) (map[string]any, error) {
 	return root, nil
 }
 
-// mergeRootBlob shallow-merges a config-server root blob (path "/") into root.
+// deepMergeMap recursively merges src into dst. Overlapping nested maps are
+// merged rather than overwritten; all other values in src replace dst.
+func deepMergeMap(dst, src map[string]any) {
+	for k, v := range src {
+		if srcMap, ok := v.(map[string]any); ok {
+			if dstMap, ok := dst[k].(map[string]any); ok {
+				deepMergeMap(dstMap, srcMap)
+				continue
+			}
+		}
+		dst[k] = v
+	}
+}
+
+// mergeRootBlob merges a config-server root blob (path "/") into root.
 // An empty or absent value contributes nothing; the value must be a JSON object
 // whose top-level keys are YANG children under the model root.
 func mergeRootBlob(root map[string]any, val any) error {
@@ -70,14 +84,12 @@ func mergeRootBlob(root map[string]any, val any) error {
 	if !ok {
 		return fmt.Errorf("root blob value must be a JSON object")
 	}
-	for k, v := range child {
-		root[k] = v
-	}
+	deepMergeMap(root, child)
 	return nil
 }
 
 // insertAtPath walks elems into node, creating intermediate containers/list
-// entries as needed, and sets val at the final element.
+// entries as needed, and merges or sets val at the final element.
 func insertAtPath(node map[string]any, elems []*sdcpb.PathElem, val any) error {
 	if len(elems) == 0 {
 		return fmt.Errorf("empty path")
@@ -87,6 +99,12 @@ func insertAtPath(node map[string]any, elems []*sdcpb.PathElem, val any) error {
 
 	if len(elem.GetKey()) == 0 {
 		if len(rest) == 0 {
+			if incoming, ok := val.(map[string]any); ok {
+				if existing, ok := node[elem.Name].(map[string]any); ok {
+					deepMergeMap(existing, incoming)
+					return nil
+				}
+			}
 			node[elem.Name] = val
 			return nil
 		}
@@ -100,8 +118,14 @@ func insertAtPath(node map[string]any, elems []*sdcpb.PathElem, val any) error {
 
 	entry := findOrCreateListEntry(node, elem)
 	if len(rest) == 0 {
-		// A keyed element with nothing after it has only its own key leaves
-		// to contribute — already seeded by findOrCreateListEntry.
+		if val == nil {
+			return nil
+		}
+		valMap, ok := val.(map[string]any)
+		if !ok {
+			return fmt.Errorf("list entry %q value must be a JSON object", elem.Name)
+		}
+		deepMergeMap(entry, valMap)
 		return nil
 	}
 	return insertAtPath(entry, rest, val)

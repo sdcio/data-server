@@ -25,6 +25,7 @@ import (
 	"github.com/sdcio/data-server/pkg/tree/importer"
 	treeproto "github.com/sdcio/data-server/pkg/tree/importer/proto"
 	"github.com/sdcio/sdc-protos/tree_persist"
+	"google.golang.org/protobuf/proto"
 )
 
 // ConfigServerCache is the Cache.Type: config-server Client: real Intents
@@ -210,29 +211,32 @@ func (c *ConfigServerCache) InstanceIntentExists(ctx context.Context, cacheName 
 // no-op in practice: config-server has no "running" Config resource, so it
 // can never appear in a List result to begin with.
 func (c *ConfigServerCache) InstanceIntentGetAll(ctx context.Context, cacheName string, excludeIntentNames []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
-	defer close(intentChan)
-	defer close(errChan)
+	var streamErr error
+	defer func() {
+		finishIntentStream(ctx, streamErr, intentChan, errChan)
+	}()
 
 	target, err := c.target(cacheName)
 	if err != nil {
-		errChan <- err
+		streamErr = err
 		return
 	}
 
 	docs, err := c.reader.List(ctx, target)
 	if err != nil {
-		errChan <- err
+		streamErr = err
 		return
 	}
 
 	for _, d := range docs {
 		adapter, err := configserver.NewImportAdapter(d)
 		if err != nil {
-			errChan <- err
+			streamErr = err
 			return
 		}
 		select {
 		case <-ctx.Done():
+			streamErr = ctx.Err()
 			return
 		case intentChan <- adapter:
 		}
@@ -250,7 +254,7 @@ func (c *ConfigServerCache) InstanceRunningGet(ctx context.Context, cacheName st
 	if !exists {
 		return nil, fmt.Errorf("configserver cache: instance %q does not exist", cacheName)
 	}
-	return treeproto.NewProtoTreeImporter(intent), nil
+	return treeproto.NewProtoTreeImporter(proto.Clone(intent).(*tree_persist.Intent)), nil
 }
 
 func (c *ConfigServerCache) InstanceRunningModify(ctx context.Context, cacheName string, intent *tree_persist.Intent) error {
@@ -259,6 +263,10 @@ func (c *ConfigServerCache) InstanceRunningModify(ctx context.Context, cacheName
 	if _, exists := c.running[cacheName]; !exists {
 		return fmt.Errorf("configserver cache: instance %q does not exist", cacheName)
 	}
-	c.running[cacheName] = intent
+	if intent == nil {
+		c.running[cacheName] = &tree_persist.Intent{}
+		return nil
+	}
+	c.running[cacheName] = proto.Clone(intent).(*tree_persist.Intent)
 	return nil
 }
