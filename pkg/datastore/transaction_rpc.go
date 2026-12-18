@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sdcio/data-server/pkg/cache"
 	targettypes "github.com/sdcio/data-server/pkg/datastore/target/types"
 	"github.com/sdcio/data-server/pkg/datastore/types"
 	"github.com/sdcio/data-server/pkg/tree"
@@ -62,6 +63,9 @@ func (d *Datastore) SdcpbTransactionIntentToInternalTI(ctx context.Context, req 
 			ti.AddRevertPaths(req.GetRevertPaths()...)
 		}
 	}
+
+	ti.SetSensitivePaths(req.GetSensitivePaths())
+
 	// convert the sdcpb.updates to tree.UpdateSlice
 	Updates, err := treetypes.ExpandAndConvertIntent(ctx, d.schemaClient, req.GetIntent(), req.GetPriority(), req.GetUpdate(), time.Now().Unix())
 	if err != nil {
@@ -163,30 +167,49 @@ func (d *Datastore) replaceIntent(ctx context.Context, transaction *types.Transa
 	return nil
 }
 
-func (d *Datastore) LoadAllButRunningIntents(ctx context.Context, root *tree.RootEntry) ([]string, error) {
-	log := logger.FromContext(ctx)
-	// Releases the cache producer when returning before all intents are consumed.
+// forEachIntent streams every intent from cc (excluding any names in exclude)
+// and calls fn for each one. It returns the first error from fn or from the
+// cache stream, and cancels the producer when returning early.
+func forEachIntent(
+	ctx context.Context,
+	cc cache.CacheClientBound,
+	exclude []string,
+	fn func(*tree_persist.Intent) error,
+) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	intentNames := []string{}
 	intentChan := make(chan *tree_persist.Intent)
 	errChan := make(chan error, 1)
-
-	go d.cacheClient.IntentGetAll(ctx, []string{consts.RunningIntentName}, intentChan, errChan)
+	go cc.IntentGetAll(ctx, exclude, intentChan, errChan)
 
 	for intent := range intentChan {
-		log.V(logger.VDebug).Info("adding intent to tree", "intent", intent.GetIntentName())
-		log.V(logger.VTrace).Info("adding intent to tree", "intent", intent.GetIntentName(), "content", utils.ProtoJSON(intent))
-
-		intentNames = append(intentNames, intent.GetIntentName())
-		protoLoader := treeproto.NewProtoTreeImporter(intent)
-		_, err := root.ImportConfig(ctx, nil, protoLoader, treetypes.NewUpdateInsertFlags(), d.taskPool)
-		if err != nil {
-			return nil, err
+		if err := fn(intent); err != nil {
+			return err
 		}
 	}
 	if err, ok := <-errChan; ok {
+		return err
+	}
+	return nil
+}
+
+// LoadAllButRunningIntents streams all non-running intents from cache and imports
+// each into root. Returns the list of loaded intent names.
+func (d *Datastore) LoadAllButRunningIntents(ctx context.Context, root *tree.RootEntry) ([]string, error) {
+	log := logger.FromContext(ctx)
+	intentNames := []string{}
+	err := forEachIntent(ctx, d.cacheClient, []string{consts.RunningIntentName}, func(intent *tree_persist.Intent) error {
+		log.V(logger.VDebug).Info("adding intent to tree", "intent", intent.GetIntentName())
+		if log := log.V(logger.VTrace); log.Enabled() {
+			log.Info("adding intent to tree", "intent", intent.GetIntentName(), "content", utils.ProtoJSON(intent))
+		}
+		intentNames = append(intentNames, intent.GetIntentName())
+		protoLoader := treeproto.NewProtoTreeImporter(intent)
+		_, err := root.ImportConfig(ctx, nil, protoLoader, treetypes.NewUpdateInsertFlags(), d.taskPool)
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
 	return intentNames, nil
@@ -243,7 +266,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		}
 
 		// store the old intent content in the transaction as the old intent.
-		err = transaction.AddIntentContent(intent.GetName(), types.TransactionIntentOld, priority, oldIntentContent, oldExplicitDeletes)
+		err = transaction.AddIntentContent(intent.GetName(), types.TransactionIntentOld, priority, oldIntentContent, oldExplicitDeletes, d.sensitivity.PathsFor(intent.GetName()))
 		if err != nil {
 			return err
 		}
@@ -314,12 +337,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		return err
 	}
 
-	// convert updates from cache.Update to sdcpb.Update
-	// adding them to the response
-	result.Update, err = updateToSdcpbUpdate(updates)
-	if err != nil {
-		return err
-	}
+	result.Update = d.sensitivity.RedactTransactionUpdates(updates, transaction.GetNewIntents())
 
 	// add all the deletes to the setDataReq
 	for _, u := range deletes {
@@ -379,20 +397,29 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 
 		protoIntent, err := ops.TreeExport(root.Entry, intent.GetName(), intent.GetPriority(), intent.GetOnlyIntended())
 		switch {
+		case errors.Is(err, ops.ErrorIntentNotPresent) && !intent.GetDeleteFlag() && len(intent.GetSensitivePaths()) > 0:
+			protoIntent = &tree_persist.Intent{
+				IntentName:     intent.GetName(),
+				Priority:       intent.GetPriority(),
+				SensitivePaths: intent.GetSensitivePaths(),
+			}
 		case errors.Is(err, ops.ErrorIntentNotPresent):
 			err = d.cacheClient.IntentDelete(ctx, intent.GetName(), intent.GetDeleteIgnoreNonExisting())
 			if err != nil {
 				return fmt.Errorf("failed deleting intent %s from the intended store for %s: %w", intent.GetName(), d.Name(), err)
 			}
+			d.sensitivity.Delete(intent.GetName())
 			log.V(logger.VDebug).Info("delete intent from cache")
 			continue
 		case err != nil:
 			return fmt.Errorf("failed exporting intent %s for the intended store for %s: %w", intent.GetName(), d.Name(), err)
 		}
+		protoIntent.SensitivePaths = intent.GetSensitivePaths()
 		err = d.cacheClient.IntentModify(ctx, protoIntent)
 		if err != nil {
 			return fmt.Errorf("failed updating intent %s in the intended store for %s: %w", intent.GetName(), d.Name(), err)
 		}
+		d.sensitivity.Set(intent.GetName(), intent.GetSensitivePaths())
 	}
 
 	// OPTIMISTIC WRITEBACK TO RUNNING / syncTree
@@ -565,20 +592,6 @@ func commitTransaction(ctx context.Context, transaction *types.Transaction, guar
 	}
 	guard.Success()
 	return nil
-}
-
-func updateToSdcpbUpdate(lvs api.LeafVariantSlice) ([]*sdcpb.Update, error) {
-	result := make([]*sdcpb.Update, 0, len(lvs))
-	for _, lv := range lvs {
-		path := lv.GetEntry().SdcpbPath()
-		value := lv.Value()
-		upd := &sdcpb.Update{
-			Path:  path,
-			Value: value,
-		}
-		result = append(result, upd)
-	}
-	return result, nil
 }
 
 func (d *Datastore) TransactionConfirm(ctx context.Context, transactionId string) error {

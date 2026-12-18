@@ -17,6 +17,7 @@ package datastore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"sync"
 	"time"
@@ -72,6 +73,9 @@ type Datastore struct {
 	syncTree      *tree.RootEntry
 	syncTreeMutex *sync.RWMutex
 
+	// Live union of intent sensitive_paths markers; updated on intent writes.
+	sensitivity *northboundSensitivity
+
 	taskPool *pool.SharedTaskPool
 }
 
@@ -108,17 +112,18 @@ func New(ctx context.Context, c *config.DatastoreConfig, registry *schemaClient.
 	ccb := cache.NewCacheClientBound(c.Name, cc)
 
 	ds := &Datastore{
-		config:           c,
-		schemaClient:     schemaHandle,
-		ctx:              ctx,
-		cfn:              cancel,
-		cacheClient:      ccb,
-		m:                &sync.RWMutex{},
-		dmutex:           &sync.Mutex{},
-		deviationClients: make(map[sdcpb.DataServer_WatchDeviationsServer]string),
-		syncTree:         syncTreeRoot,
-		syncTreeMutex:    &sync.RWMutex{},
-		taskPool:         pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
+		config:             c,
+		schemaClient:       schemaHandle,
+		ctx:                ctx,
+		cfn:                cancel,
+		cacheClient:        ccb,
+		m:                  &sync.RWMutex{},
+		dmutex:             &sync.Mutex{},
+		deviationClients:   make(map[sdcpb.DataServer_WatchDeviationsServer]string),
+		syncTree:           syncTreeRoot,
+		syncTreeMutex:      &sync.RWMutex{},
+		sensitivity:        newNorthboundSensitivity(),
+		taskPool:           pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
 
@@ -128,6 +133,13 @@ func New(ctx context.Context, c *config.DatastoreConfig, registry *schemaClient.
 		cancel()
 		schemaHandle.Close()
 		return nil, err
+	}
+
+	// populate the sensitive-path index from all existing intents in cache.
+	if err := ds.sensitivity.Rebuild(ctx, ccb); err != nil {
+		cancel()
+		schemaHandle.Close()
+		return nil, fmt.Errorf("failed to populate sensitive path index: %w", err)
 	}
 
 	go func() {
@@ -286,7 +298,7 @@ func (d *Datastore) Stop(ctx context.Context) error {
 	return nil
 }
 
-func (d *Datastore) BlameConfig(ctx context.Context, includeDefaults bool) (*sdcpb.BlameTreeElement, error) {
+func (d *Datastore) BlameConfig(ctx context.Context, opts BlameConfigOpts) (*sdcpb.BlameTreeElement, error) {
 	log := logf.FromContext(ctx).WithName("BlameConfig")
 	ctx = logf.IntoContext(ctx, log)
 
@@ -297,13 +309,15 @@ func (d *Datastore) BlameConfig(ctx context.Context, includeDefaults bool) (*sdc
 	if err != nil {
 		return nil, err
 	}
-	// load all intents
 	_, err = d.LoadAllButRunningIntents(ctx, root)
 	if err != nil {
 		return nil, err
 	}
 
-	bcp := processors.NewBlameConfigProcessor(&processors.BlameConfigProcessorParams{IncludeDefaults: includeDefaults})
+	bcp := processors.NewBlameConfigProcessor(&processors.BlameConfigProcessorParams{
+		IncludeDefaults: opts.IncludeDefaults,
+		RenderOpts:      d.sensitivity.RenderOpts(opts.IncludeSensitive),
+	})
 	bte, err := bcp.Run(ctx, root.Entry, d.taskPool)
 	if err != nil {
 		return nil, err
