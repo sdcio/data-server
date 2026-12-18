@@ -107,7 +107,11 @@ func newOutcomeFixture(t *testing.T, stored ...storedIntent) *outcomeFixture {
 	}
 
 	ds := &Datastore{
-		config:        &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
+		config: &config.DatastoreConfig{
+			Validation: config.NewValidationConfig(),
+			Name:       "test-ds",
+			SBI:        &config.SBI{Type: config.SBITypeGnmi, GnmiOptions: &config.SBIGnmiOptions{Encoding: "PROTO"}},
+		},
 		syncTreeMutex: &sync.RWMutex{},
 		syncTree:      syncTree,
 		taskPool:      pl,
@@ -903,11 +907,12 @@ type deviceChange struct {
 // recordSet makes the next southbound Set accept the change and record it into got.
 func (f *outcomeFixture) recordSet(t *testing.T, got *deviceChange) {
 	t.Helper()
-	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, source targettypes.TargetSource) (*sdcpb.SetDataResponse, error) {
-		updates, uerr := source.ToProtoUpdates(ctx, true)
-		deletes, derr := source.ToProtoDeletes(ctx)
-		if uerr != nil || derr != nil {
-			t.Errorf("reading the device change: %v, %v", uerr, derr)
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, plan targettypes.SouthboundSetPlan) (*sdcpb.SetDataResponse, error) {
+		var updates []*sdcpb.Update
+		var deletes []*sdcpb.Path
+		if gp, ok := plan.GnmiPlan(); ok {
+			updates = gp.Updates
+			deletes = gp.Deletes
 		}
 		*got = deviceChange{updates: map[string]string{}}
 		for _, u := range updates {
