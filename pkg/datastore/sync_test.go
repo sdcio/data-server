@@ -559,13 +559,13 @@ func newPerformRevertFixture(t *testing.T, ctrl *gomock.Controller) *performReve
 				Validation: config.NewValidationConfig(),
 				Name:       "test-ds",
 			},
-			syncTreeMutex:      &sync.RWMutex{},
-			syncTree:           runningRoot,
-			taskPool:           vpf,
-			cacheClient:        ccb,
-			sbi:                sbi,
-			dmutex:             dmutex,
-			schemaClient:       scb,
+			syncTreeMutex: &sync.RWMutex{},
+			syncTree:      runningRoot,
+			taskPool:      vpf,
+			cacheClient:   ccb,
+			sbi:           sbi,
+			dmutex:        dmutex,
+			schemaClient:  scb,
 		},
 	}
 }
@@ -717,5 +717,122 @@ func TestApplyToRunning_ReaderNotBlockedWhilePersisting(t *testing.T) {
 	close(release)
 	if err := <-applyErr; err != nil {
 		t.Fatalf("ApplyToRunning() error = %v", err)
+	}
+}
+
+// Concurrent GetIntent("running"), BlameConfig (DeepCopy under RLock), String
+// (lazy GetLevel cache), and ApplyToRunning on a tree with YANG choices must be
+// race-free and return coherent snapshots.
+func TestSyncTree_ConcurrentGetIntentAndApplyToRunning(t *testing.T) {
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+
+	sc, schema, err := testhelper.InitSDCIOSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scb := schemaClient.NewRegistry(sc).GetOrCreate(schema)
+	t.Cleanup(scb.Close)
+	pl := pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))
+
+	syncTree, err := tree.NewTreeRoot(ctx, tree.NewTreeContext(scb, pl))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initJSON := map[string]any{
+		"choices": map[string]any{
+			"case1": map[string]any{
+				"case-elem": map[string]any{"elem": "init"},
+			},
+		},
+		"interface": []any{
+			map[string]any{"name": "ethernet-1/1", "description": "init"},
+		},
+	}
+	if _, err := syncTree.ImportConfig(ctx, &sdcpb.Path{}, jsonImporter.NewJsonTreeImporter(initJSON, consts.RunningIntentName, consts.RunningValuesPrio, false), types.NewUpdateInsertFlags(), pl); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncTree.FinishInsertionPhase(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+	ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	ccb.EXPECT().IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
+			close(intentChan)
+			close(errChan)
+		}).AnyTimes()
+
+	d := &Datastore{
+		config:        &config.DatastoreConfig{Name: "ds1"},
+		dmutex:        &sync.Mutex{},
+		syncTreeMutex: &sync.RWMutex{},
+		syncTree:      syncTree,
+		taskPool:      pl,
+		cacheClient:   ccb,
+		schemaClient:  scb,
+		sensitivity:   newNorthboundSensitivity(),
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+
+	// Writer: repeatedly syncs alternating choice cases and interface descriptions.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		rootDelete := []*sdcpb.Path{{Elem: []*sdcpb.PathElem{}}}
+		for i := 0; i < 15; i++ {
+			caseKey := "case1"
+			if i%2 == 1 {
+				caseKey = "case2"
+			}
+			doc := map[string]any{
+				"choices": map[string]any{
+					caseKey: map[string]any{"log": true},
+				},
+				"interface": []any{
+					map[string]any{"name": "ethernet-1/1", "description": fmt.Sprintf("iter-%d", i)},
+				},
+			}
+			imp := jsonImporter.NewJsonTreeImporter(doc, consts.RunningIntentName, consts.RunningValuesPrio, false)
+			if err := d.ApplyToRunning(ctx, rootDelete, imp); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+
+	// Readers: concurrent GetIntent("running") + ToJson (outside RLock), BlameConfig (DeepCopy), and String (GetLevel).
+	for r := 0; r < 3; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				resp, err := d.GetIntent(ctx, GetIntentOpts{IntentName: consts.RunningIntentName})
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := resp.ToJson(ctx); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := d.BlameConfig(ctx, BlameConfigOpts{}); err != nil {
+					errCh <- err
+					return
+				}
+				d.syncTreeMutex.RLock()
+				_ = d.syncTree.String()
+				d.syncTreeMutex.RUnlock()
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent operation failed: %v", err)
 	}
 }

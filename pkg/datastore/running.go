@@ -13,13 +13,18 @@ import (
 	"github.com/sdcio/sdc-protos/tree_persist"
 )
 
-// commitRunning exports newSyncTree's running intent, persists it through the
-// running persister, and swaps newSyncTree in as the live syncTree. The caller
-// holds runningWriteMutex and builds newSyncTree as a copy of syncTree. The
-// persist runs without syncTreeMutex, which is taken only for the swap, so a
-// failure leaves syncTree unchanged.
+// commitRunning finishes insertion on newSyncTree, exports its running intent,
+// persists it through the running persister, and swaps newSyncTree in as the
+// live syncTree. The caller holds runningWriteMutex and builds newSyncTree as a
+// copy of syncTree. The persist runs without syncTreeMutex, which is taken only
+// for the swap, so published syncTrees are immutable and a failure leaves
+// syncTree unchanged.
 func (d *Datastore) commitRunning(ctx context.Context, newSyncTree *tree.RootEntry) error {
 	log := logger.FromContext(ctx)
+
+	if err := newSyncTree.FinishInsertionPhase(ctx); err != nil {
+		return err
+	}
 
 	newRunningIntent, err := ops.TreeExport(newSyncTree.Entry, consts.RunningIntentName, consts.RunningValuesPrio, false)
 	switch {

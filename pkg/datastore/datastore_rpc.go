@@ -112,22 +112,27 @@ func New(ctx context.Context, c *config.DatastoreConfig, registry *schemaClient.
 		cancel()
 		return nil, err
 	}
+	if err := syncTreeRoot.FinishInsertionPhase(ctx); err != nil {
+		schemaHandle.Close()
+		cancel()
+		return nil, err
+	}
 
 	ccb := cache.NewCacheClientBound(c.Name, cc)
 
 	ds := &Datastore{
-		config:             c,
-		schemaClient:       schemaHandle,
-		ctx:                ctx,
-		cfn:                cancel,
-		cacheClient:        ccb,
-		m:                  &sync.RWMutex{},
-		dmutex:             &sync.Mutex{},
-		deviationClients:   make(map[sdcpb.DataServer_WatchDeviationsServer]string),
-		syncTree:           syncTreeRoot,
-		syncTreeMutex:      &sync.RWMutex{},
-		sensitivity:        newNorthboundSensitivity(),
-		taskPool:           pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
+		config:           c,
+		schemaClient:     schemaHandle,
+		ctx:              ctx,
+		cfn:              cancel,
+		cacheClient:      ccb,
+		m:                &sync.RWMutex{},
+		dmutex:           &sync.Mutex{},
+		deviationClients: make(map[sdcpb.DataServer_WatchDeviationsServer]string),
+		syncTree:         syncTreeRoot,
+		syncTreeMutex:    &sync.RWMutex{},
+		sensitivity:      newNorthboundSensitivity(),
+		taskPool:         pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
 

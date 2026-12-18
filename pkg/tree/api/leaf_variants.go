@@ -264,6 +264,9 @@ func (lv *LeafVariants) GetHighestPrecedenceValue(filter HighestPrecedenceFilter
 }
 
 func (lv *LeafVariants) DeepCopy(tc TreeContext, parent Entry) *LeafVariants {
+	lv.lesMutex.RLock()
+	defer lv.lesMutex.RUnlock()
+
 	result := &LeafVariants{
 		lesMutex:    sync.RWMutex{},
 		tc:          tc,
@@ -271,8 +274,6 @@ func (lv *LeafVariants) DeepCopy(tc TreeContext, parent Entry) *LeafVariants {
 		parentEntry: parent,
 	}
 
-	lv.lesMutex.RLock()
-	defer lv.lesMutex.RUnlock()
 	for _, x := range lv.les {
 		result.Add(x.DeepCopy(parent))
 	}
@@ -472,7 +473,6 @@ func (lv *LeafVariants) DeleteByOwner(owner string) *LeafEntry {
 	}
 	return nil
 }
-
 
 func (lv *LeafVariants) GetDeviations(ctx context.Context, ch chan<- *types.DeviationEntry, isActiveCase bool, render sensitive.Render) {
 	lv.lesMutex.RLock()

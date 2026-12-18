@@ -67,14 +67,11 @@ func (d *Datastore) GetIntent(ctx context.Context, opts GetIntentOpts) (GetInten
 	}
 	if opts.IntentName == consts.RunningIntentName {
 		d.syncTreeMutex.RLock()
-		defer d.syncTreeMutex.RUnlock()
-		err := d.syncTree.FinishInsertionPhase(ctx)
-		if err != nil {
-			return nil, err
-		}
+		entry := d.syncTree.Entry
+		d.syncTreeMutex.RUnlock()
 
 		result := &adapter.IntentResponseAdapter{
-			Entry:           d.syncTree.Entry,
+			Entry:           entry,
 			IntentName:      consts.RunningIntentName,
 			Priority:        consts.RunningValuesPrio,
 			Orphan:          false,
