@@ -17,6 +17,7 @@ package configsnapshot
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	"github.com/sdcio/data-server/pkg/utils"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
@@ -81,7 +82,32 @@ func treeElementToJSON(el *tree_persist.TreeElement) (any, error) {
 	if err := proto.Unmarshal(el.GetLeafVariant(), tv); err != nil {
 		return nil, fmt.Errorf("unmarshal leaf %q: %w", el.GetName(), err)
 	}
-	return utils.GetJsonValue(tv, true)
+	return typedValueToJSON(tv)
+}
+
+// typedValueToJSON encodes tv as RFC 7951 JSON_IETF. 64-bit integers are
+// formatted as decimal strings so json.Unmarshal into any does not lose
+// precision above 2^53 via float64.
+func typedValueToJSON(tv *sdcpb.TypedValue) (any, error) {
+	switch v := tv.GetValue().(type) {
+	case *sdcpb.TypedValue_IntVal:
+		return strconv.FormatInt(v.IntVal, 10), nil
+	case *sdcpb.TypedValue_UintVal:
+		return strconv.FormatUint(v.UintVal, 10), nil
+	case *sdcpb.TypedValue_LeaflistVal:
+		elems := v.LeaflistVal.GetElement()
+		rs := make([]any, 0, len(elems))
+		for _, e := range elems {
+			val, err := typedValueToJSON(e)
+			if err != nil {
+				return nil, err
+			}
+			rs = append(rs, val)
+		}
+		return rs, nil
+	default:
+		return utils.GetJsonValue(tv, true)
+	}
 }
 
 // childrenToJSON groups childs by Name into a JSON object, collecting

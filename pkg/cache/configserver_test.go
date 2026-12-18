@@ -482,15 +482,17 @@ func TestConfigServerCache_InstanceIntentDelete_RemovesFromSeam(t *testing.T) {
 
 // TestConfigServerCache_InstanceIntentDelete_MissingIsNoop matches the
 // ConfigSnapshotService.Delete contract: deleting an intent that was never
-// present is a no-op success under this backend regardless of
-// ignoreNonExisting — TargetSnapshot's membership model has no tombstone to
-// distinguish "already gone" from "never existed".
-func TestConfigServerCache_InstanceIntentDelete_MissingIsNoop(t *testing.T) {
+// TestConfigServerCache_InstanceIntentDelete_Missing checks ignoreNonExisting
+// semantics for missing intents: false returns ErrNotFound, true is a no-op.
+func TestConfigServerCache_InstanceIntentDelete_Missing(t *testing.T) {
 	ctx := context.Background()
 	c, _ := newTestConfigServerCache(t)
 
-	if err := c.InstanceIntentDelete(ctx, testCacheName, "missing", false); err != nil {
-		t.Errorf("InstanceIntentDelete() of missing intent: %v, want no-op success", err)
+	if err := c.InstanceIntentDelete(ctx, testCacheName, "missing", false); !errors.Is(err, configserver.ErrNotFound) {
+		t.Errorf("InstanceIntentDelete(..., false) = %v, want ErrNotFound", err)
+	}
+	if err := c.InstanceIntentDelete(ctx, testCacheName, "missing", true); err != nil {
+		t.Errorf("InstanceIntentDelete(..., true) = %v, want nil", err)
 	}
 }
 

@@ -267,19 +267,20 @@ func (c *ConfigServerCache) InstanceIntentModify(ctx context.Context, cacheName 
 }
 
 // InstanceIntentDelete writes through the port's Delete synchronously.
-// ignoreNonExisting is part of the IntentWriter signature but unused here:
-// ConfigSnapshotClient.Delete's current implementations (GRPCConfigClient,
-// FakeConfigSnapshotClient) are unconditionally idempotent on a missing name —
-// TargetSnapshot's membership model has no tombstone to distinguish
-// "already gone" from "never existed" — so there's nothing for this flag to
-// gate against today. A future ConfigSnapshotClient that needed to distinguish
-// the two would take ignoreNonExisting as a parameter on Delete itself.
+// When ignoreNonExisting is false, it verifies the intent exists first so
+// missing intents return ErrNotFound (matching LocalCache).
 func (c *ConfigServerCache) InstanceIntentDelete(ctx context.Context, cacheName string, intentName string, ignoreNonExisting bool) error {
 	target, err := c.target(cacheName)
 	if err != nil {
 		return err
 	}
-	return c.client.Delete(ctx, target, lookupConfigName(target, intentName))
+	name := lookupConfigName(target, intentName)
+	if !ignoreNonExisting {
+		if _, err := c.client.Get(ctx, target, name); err != nil {
+			return err
+		}
+	}
+	return c.client.Delete(ctx, target, name)
 }
 
 var (
