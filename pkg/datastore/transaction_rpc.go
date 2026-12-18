@@ -19,7 +19,6 @@ import (
 	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/ops/validation"
 	"github.com/sdcio/data-server/pkg/tree/processors"
-	"github.com/sdcio/data-server/pkg/tree/sensitive"
 	treetypes "github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils"
 	"github.com/sdcio/logger"
@@ -259,7 +258,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		}
 
 		// store the old intent content in the transaction as the old intent.
-		err = transaction.AddIntentContent(intent.GetName(), types.TransactionIntentOld, priority, oldIntentContent, oldExplicitDeletes, d.sensitivePathIndex.PathsFor(intent.GetName()))
+		err = transaction.AddIntentContent(intent.GetName(), types.TransactionIntentOld, priority, oldIntentContent, oldExplicitDeletes, d.sensitivity.PathsFor(intent.GetName()))
 		if err != nil {
 			return err
 		}
@@ -318,19 +317,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		return err
 	}
 
-	// convert updates from cache.Update to sdcpb.Update, redacting sensitive values
-	// against both the live index and any sensitive_paths introduced in this transaction.
-	txPaths := sensitive.NewPathIndex()
-	for _, intent := range transaction.GetNewIntents() {
-		if !intent.GetDeleteFlag() && len(intent.GetSensitivePaths()) > 0 {
-			txPaths.Set(intent.GetName(), intent.GetSensitivePaths())
-		}
-	}
-	render := sensitive.NewRender(false, pathCheckerUnion{d.sensitivePathIndex, txPaths})
-	result.Update, err = updateToSdcpbUpdate(updates, render)
-	if err != nil {
-		return err
-	}
+	result.Update = d.sensitivity.RedactTransactionUpdates(updates, transaction.GetNewIntents())
 
 	// add all the deletes to the setDataReq
 	for _, u := range deletes {
@@ -401,7 +388,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 			if err != nil {
 				return fmt.Errorf("failed deleting intent %s from the intended store for %s: %w", intent.GetName(), d.Name(), err)
 			}
-			d.sensitivePathIndex.Delete(intent.GetName())
+			d.sensitivity.Delete(intent.GetName())
 			log.V(logger.VDebug).Info("delete intent from cache")
 			continue
 		case err != nil:
@@ -412,7 +399,7 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		if err != nil {
 			return fmt.Errorf("failed updating intent %s in the intended store for %s: %w", intent.GetName(), d.Name(), err)
 		}
-		d.sensitivePathIndex.Set(intent.GetName(), intent.GetSensitivePaths())
+		d.sensitivity.Set(intent.GetName(), intent.GetSensitivePaths())
 	}
 
 	// OPTIMISTIC WRITEBACK TO RUNNING / syncTree
@@ -585,30 +572,6 @@ func commitTransaction(ctx context.Context, transaction *types.Transaction, guar
 	}
 	guard.Success()
 	return nil
-}
-
-type pathCheckerUnion []sensitive.PathChecker
-
-func (u pathCheckerUnion) Contains(p *sdcpb.Path) bool {
-	for _, c := range u {
-		if c != nil && c.Contains(p) {
-			return true
-		}
-	}
-	return false
-}
-
-func updateToSdcpbUpdate(lvs api.LeafVariantSlice, render sensitive.Render) ([]*sdcpb.Update, error) {
-	result := make([]*sdcpb.Update, 0, len(lvs))
-	for _, lv := range lvs {
-		entry := lv.GetEntry()
-		upd := &sdcpb.Update{
-			Path:  entry.SdcpbPath(),
-			Value: render.TypedValue(entry, lv.Value()),
-		}
-		result = append(result, upd)
-	}
-	return result, nil
 }
 
 func (d *Datastore) TransactionConfirm(ctx context.Context, transactionId string) error {

@@ -35,10 +35,7 @@ import (
 	"github.com/sdcio/data-server/pkg/datastore/types"
 	"github.com/sdcio/data-server/pkg/pool"
 	"github.com/sdcio/data-server/pkg/tree"
-	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/processors"
-	"github.com/sdcio/data-server/pkg/tree/sensitive"
-	tree_persist "github.com/sdcio/sdc-protos/tree_persist"
 )
 
 type Datastore struct {
@@ -77,7 +74,7 @@ type Datastore struct {
 	syncTreeMutex *sync.RWMutex
 
 	// Live union of intent sensitive_paths markers; updated on intent writes.
-	sensitivePathIndex *sensitive.PathIndex
+	sensitivity *northboundSensitivity
 
 	taskPool *pool.SharedTaskPool
 }
@@ -125,7 +122,7 @@ func New(ctx context.Context, c *config.DatastoreConfig, registry *schemaClient.
 		deviationClients:   make(map[sdcpb.DataServer_WatchDeviationsServer]string),
 		syncTree:           syncTreeRoot,
 		syncTreeMutex:      &sync.RWMutex{},
-		sensitivePathIndex: sensitive.NewPathIndex(),
+		sensitivity:        newNorthboundSensitivity(),
 		taskPool:           pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
@@ -139,7 +136,7 @@ func New(ctx context.Context, c *config.DatastoreConfig, registry *schemaClient.
 	}
 
 	// populate the sensitive-path index from all existing intents in cache.
-	if err := populateSensitivePathIndex(ctx, ds.sensitivePathIndex, ccb); err != nil {
+	if err := ds.sensitivity.Rebuild(ctx, ccb); err != nil {
 		cancel()
 		schemaHandle.Close()
 		return nil, fmt.Errorf("failed to populate sensitive path index: %w", err)
@@ -319,7 +316,7 @@ func (d *Datastore) BlameConfig(ctx context.Context, opts BlameConfigOpts) (*sdc
 
 	bcp := processors.NewBlameConfigProcessor(&processors.BlameConfigProcessorParams{
 		IncludeDefaults: opts.IncludeDefaults,
-		RenderOpts:      ops.RenderOptsNorthbound(opts.IncludeSensitive, d.sensitivePathIndex),
+		RenderOpts:      d.sensitivity.RenderOpts(opts.IncludeSensitive),
 	})
 	bte, err := bcp.Run(ctx, root.Entry, d.taskPool)
 	if err != nil {
@@ -350,14 +347,3 @@ func (dra *DatastoreRollbackAdapter) TransactionRollback(ctx context.Context, tr
 
 // Assure the types.RollbackInterface is implemented by the DatastoreRollbackAdapter
 var _ types.RollbackInterface = &DatastoreRollbackAdapter{}
-
-// populateSensitivePathIndex loads every cached intent's sensitive_paths into s
-// once at datastore startup, before the first northbound read.
-func populateSensitivePathIndex(ctx context.Context, s *sensitive.PathIndex, cc cache.CacheClientBound) error {
-	return forEachIntent(ctx, cc, nil, func(intent *tree_persist.Intent) error {
-		if len(intent.GetSensitivePaths()) > 0 {
-			s.Set(intent.GetIntentName(), intent.GetSensitivePaths())
-		}
-		return nil
-	})
-}

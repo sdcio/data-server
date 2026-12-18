@@ -22,7 +22,6 @@ import (
 	"github.com/sdcio/data-server/pkg/tree/consts"
 	jsonImporter "github.com/sdcio/data-server/pkg/tree/importer/json"
 	"github.com/sdcio/data-server/pkg/tree/processors"
-	"github.com/sdcio/data-server/pkg/tree/sensitive"
 	treetypes "github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils/testhelper"
 	sdcio_schema "github.com/sdcio/data-server/tests/sdcioygot"
@@ -182,7 +181,7 @@ func TestTransactionSet_PreviouslyApplied(t *testing.T) {
 				sbi:                sbi,
 				dmutex:             &sync.Mutex{},
 				schemaClient:       scb,
-				sensitivePathIndex: sensitive.NewPathIndex(),
+				sensitivity: newNorthboundSensitivity(),
 			}
 			ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
 
@@ -385,7 +384,7 @@ func TestTransactionSet_SensitivePathsPersisted(t *testing.T) {
 		sbi:                sbi,
 		dmutex:             &sync.Mutex{},
 		schemaClient:       scb,
-		sensitivePathIndex: sensitive.NewPathIndex(),
+		sensitivity: newNorthboundSensitivity(),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
 
@@ -513,7 +512,7 @@ func TestTransactionCancel_RestoresSensitivePathMarkers(t *testing.T) {
 		sbi:                sbi,
 		dmutex:             &sync.Mutex{},
 		schemaClient:       scb,
-		sensitivePathIndex: sensitive.NewPathIndex(),
+		sensitivity: newNorthboundSensitivity(),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds))
 
@@ -550,7 +549,7 @@ func TestTransactionCancel_RestoresSensitivePathMarkers(t *testing.T) {
 	}
 
 	wantXPaths := []string{oldPaths[0].ToXPath(true)}
-	gotIndex := pathSliceToXPaths(ds.sensitivePathIndex.PathsFor("intent-sensitive"))
+	gotIndex := pathSliceToXPaths(ds.sensitivity.PathsFor("intent-sensitive"))
 	if diff := cmp.Diff(wantXPaths, gotIndex); diff != "" {
 		t.Errorf("PathIndex after cancel (-want +got):\n%s", diff)
 	}

@@ -26,7 +26,6 @@ import (
 	"github.com/sdcio/data-server/pkg/tree/api/adapter"
 	"github.com/sdcio/data-server/pkg/tree/consts"
 	"github.com/sdcio/data-server/pkg/tree/importer/proto"
-	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils"
 	logf "github.com/sdcio/logger"
@@ -82,7 +81,7 @@ func (d *Datastore) GetIntent(ctx context.Context, opts GetIntentOpts) (GetInten
 			Orphan:          false,
 			NonRevertive:    false,
 			ExplicitDeletes: nil,
-			RenderOpts:      ops.RenderOptsNorthbound(opts.IncludeSensitive, d.sensitivePathIndex),
+			RenderOpts:      d.sensitivity.RenderOpts(opts.IncludeSensitive),
 		}
 
 		return result, nil
@@ -116,7 +115,7 @@ func (d *Datastore) GetIntent(ctx context.Context, opts GetIntentOpts) (GetInten
 		Orphan:          tp.GetOrphan(),
 		NonRevertive:    tp.GetNonRevertive(),
 		ExplicitDeletes: tp.GetExplicitDeletes(),
-		RenderOpts:      ops.RenderOptsNorthbound(opts.IncludeSensitive, d.sensitivePathIndex),
+		RenderOpts:      d.sensitivity.RenderOpts(opts.IncludeSensitive),
 	}
 	return result, nil
 }

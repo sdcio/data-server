@@ -21,7 +21,6 @@ import (
 	"github.com/sdcio/data-server/pkg/tree"
 	"github.com/sdcio/data-server/pkg/tree/consts"
 	"github.com/sdcio/data-server/pkg/tree/ops"
-	"github.com/sdcio/data-server/pkg/tree/sensitive"
 	treetypes "github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils/testhelper"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
@@ -116,7 +115,6 @@ func newOutcomeFixture(t *testing.T, stored ...storedIntent) *outcomeFixture {
 		sbi:                sbi,
 		dmutex:             &sync.Mutex{},
 		schemaClient:       scb,
-		sensitivePathIndex: sensitive.NewPathIndex(),
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
 	f.ds, f.sbi, f.ccb = ds, sbi, ccb

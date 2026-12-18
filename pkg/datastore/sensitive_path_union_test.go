@@ -144,7 +144,7 @@ func TestBlameConfig_CrossIntentSensitivePathRedaction(t *testing.T) {
 				taskPool:           pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
 				cacheClient:        ccb,
 				schemaClient:       scb,
-				sensitivePathIndex: idx,
+				sensitivity: &northboundSensitivity{index: idx},
 			}
 
 			bte, err := ds.BlameConfig(ctx, BlameConfigOpts{
@@ -232,7 +232,7 @@ func TestGetIntent_CrossIntentPathsRedact(t *testing.T) {
 				taskPool:           pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
 				cacheClient:        ccb,
 				schemaClient:       scb,
-				sensitivePathIndex: idx,
+				sensitivity: &northboundSensitivity{index: idx},
 			}
 
 			resp, err := ds.GetIntent(ctx, GetIntentOpts{
@@ -317,7 +317,7 @@ func TestGetIntent_OwnSensitivePaths_Redacted(t *testing.T) {
 				taskPool:           pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
 				cacheClient:        ccb,
 				schemaClient:       scb,
-				sensitivePathIndex: idx,
+				sensitivity: &northboundSensitivity{index: idx},
 			}
 
 			resp, err := ds.GetIntent(ctx, GetIntentOpts{
@@ -380,7 +380,7 @@ func TestGetIntent_NoSensitivePaths_NoRedaction(t *testing.T) {
 		taskPool:           pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
 		cacheClient:        ccb,
 		schemaClient:       scb,
-		sensitivePathIndex: sensitive.NewPathIndex(),
+		sensitivity: newNorthboundSensitivity(),
 	}
 
 	resp, err := ds.GetIntent(ctx, GetIntentOpts{IntentName: "data-intent"})
@@ -453,7 +453,7 @@ func TestGetIntent_RunningIntent_CrossIntentRedaction(t *testing.T) {
 		taskPool:           pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
 		cacheClient:        ccb,
 		schemaClient:       scb,
-		sensitivePathIndex: idx,
+		sensitivity: &northboundSensitivity{index: idx},
 	}
 
 	resp, err := ds.GetIntent(ctx, GetIntentOpts{IntentName: consts.RunningIntentName})

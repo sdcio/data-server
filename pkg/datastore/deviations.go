@@ -216,7 +216,7 @@ func (d *Datastore) calculateDeviations(ctx context.Context) (<-chan *treetypes.
 
 		err := ops.GetDeviations(ctx, deviationTree.Entry, &ops.GetDeviationParams{
 			Ch:         deviationChan,
-			RenderOpts: ops.RenderOptsNorthbound(false, d.sensitivePathIndex),
+			RenderOpts: d.sensitivity.RenderOpts(false),
 		}, d.taskPool)
 		if err != nil {
 			log.Error(err, "failed to run deviation processor")

@@ -22,7 +22,6 @@ import (
 	jsonImporter "github.com/sdcio/data-server/pkg/tree/importer/json"
 	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/processors"
-	"github.com/sdcio/data-server/pkg/tree/sensitive"
 	"github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils/testhelper"
 	sdcio_schema "github.com/sdcio/data-server/tests/sdcioygot"
@@ -561,7 +560,6 @@ func newPerformRevertFixture(t *testing.T, ctrl *gomock.Controller) *performReve
 			sbi:                sbi,
 			dmutex:             dmutex,
 			schemaClient:       scb,
-			sensitivePathIndex: sensitive.NewPathIndex(),
 		},
 	}
 }

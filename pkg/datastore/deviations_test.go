@@ -150,7 +150,7 @@ func TestWatchDeviations_SensitivePathMasking(t *testing.T) {
 		taskPool:           pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0)),
 		cacheClient:        ccb,
 		schemaClient:       scb,
-		sensitivePathIndex: idx,
+		sensitivity: &northboundSensitivity{index: idx},
 	}
 
 	deviationChan, calcErr := ds.calculateDeviations(ctx)
