@@ -20,5 +20,6 @@ We remove `InstanceRunningGet`/`RunningGet` and `ConfigServerCache`'s in-memory 
 - `pkg/cache.RunningStore` / `BoundRunningStore` rename to `RunningPersister` / `BoundRunningPersister`, resolving the name collision with `pkg/datastore/target/types.RunningStore`.
 - Sync commits now persist running through `RunningPersister`. Previously only transactions wrote it. Under `Cache.Type: local` this adds one full running-intent disk write per sync commit.
 - Sync mutates a copy and swaps it in only after the persist succeeds. A failing sync leaves `syncTree` unchanged; previously it could be left partially mutated.
+- Writers (sync and transactions) are serialized by `runningWriteMutex`. `syncTreeMutex` is held as a reader only for the copy and as a writer only for the swap, so the export, marshal, and persist never block `GetIntent` or other readers.
 - Each sync commit now makes two full `DeepCopy`s of `syncTree`: one for the mutation and one for the revert copy. Cost is not yet measured on large trees.
 - Northbound Running reads (`GetIntent` and any future config-server subresource) continue to be served by `Datastore` from `syncTree`.

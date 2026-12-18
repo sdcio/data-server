@@ -421,10 +421,12 @@ func isRequestLevelDeviceError(err error) bool {
 func (d *Datastore) writeBackSyncTree(ctx context.Context, updates api.LeafVariantSlice, deletes treetypes.DeleteEntriesList) error {
 	runningUpdates := updates.ToUpdateSlice().CopyWithNewOwnerAndPrio(consts.RunningIntentName, consts.RunningValuesPrio)
 
-	d.syncTreeMutex.Lock()
-	defer d.syncTreeMutex.Unlock()
+	d.runningWriteMutex.Lock()
+	defer d.runningWriteMutex.Unlock()
 
+	d.syncTreeMutex.RLock()
 	newSyncTree, err := d.syncTree.DeepCopy(ctx)
+	d.syncTreeMutex.RUnlock()
 	if err != nil {
 		return err
 	}

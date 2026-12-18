@@ -14,9 +14,10 @@ import (
 )
 
 // commitRunning exports newSyncTree's running intent, persists it through the
-// running persister, and makes newSyncTree the live syncTree. The caller holds
-// syncTreeMutex and builds newSyncTree as a copy of syncTree, so a failure
-// leaves syncTree unchanged.
+// running persister, and swaps newSyncTree in as the live syncTree. The caller
+// holds runningWriteMutex and builds newSyncTree as a copy of syncTree. The
+// persist runs without syncTreeMutex, which is taken only for the swap, so a
+// failure leaves syncTree unchanged.
 func (d *Datastore) commitRunning(ctx context.Context, newSyncTree *tree.RootEntry) error {
 	log := logger.FromContext(ctx)
 
@@ -36,6 +37,9 @@ func (d *Datastore) commitRunning(ctx context.Context, newSyncTree *tree.RootEnt
 	if err := d.cacheClient.RunningModify(ctx, newRunningIntent); err != nil {
 		return fmt.Errorf("failed updating the running store for %s: %w", d.Name(), err)
 	}
+
+	d.syncTreeMutex.Lock()
 	d.syncTree = newSyncTree
+	d.syncTreeMutex.Unlock()
 	return nil
 }

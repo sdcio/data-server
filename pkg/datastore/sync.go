@@ -21,13 +21,15 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 
 	log := logger.FromContext(ctx)
 
-	d.syncTreeMutex.Lock()
-	syncTreeUnlock := sync.OnceFunc(d.syncTreeMutex.Unlock)
+	d.runningWriteMutex.Lock()
+	writeUnlock := sync.OnceFunc(d.runningWriteMutex.Unlock)
 
-	defer syncTreeUnlock()
+	defer writeUnlock()
 
 	// mutate a copy; it replaces the syncTree only once commitRunning persists it
+	d.syncTreeMutex.RLock()
 	newSyncTree, err := d.syncTree.DeepCopy(ctx)
+	d.syncTreeMutex.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -111,13 +113,15 @@ func (d *Datastore) ApplyToRunning(ctx context.Context, deletes []*sdcpb.Path, i
 	}
 
 	// create a deep copy of the sync tree for revert operation
+	d.syncTreeMutex.RLock()
 	syncTreeCopy, err := d.syncTree.DeepCopy(ctx)
+	d.syncTreeMutex.RUnlock()
 	if err != nil {
 		return err
 	}
 
-	// release the sync tree lock early, it is no longer needed
-	syncTreeUnlock()
+	// release the writer lock early, it is no longer needed
+	writeUnlock()
 
 	// perform the revert operation to apply changes to the device
 	// TODO: this should probably be executed in a separate goroutine

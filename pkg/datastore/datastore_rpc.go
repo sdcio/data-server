@@ -72,6 +72,10 @@ type Datastore struct {
 	// SyncTree
 	syncTree      *tree.RootEntry
 	syncTreeMutex *sync.RWMutex
+	// runningWriteMutex serializes running writers (sync and transactions).
+	// Each writer copies syncTree under syncTreeMutex's read lock, persists
+	// outside any reader lock, then swaps under its write lock.
+	runningWriteMutex sync.Mutex
 
 	// Live union of intent sensitive_paths markers; updated on intent writes.
 	sensitivity *northboundSensitivity

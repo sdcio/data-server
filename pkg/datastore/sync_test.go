@@ -654,3 +654,68 @@ func TestApplyToRunning_PersistFailureLeavesSyncTreeUnchanged(t *testing.T) {
 		t.Errorf("syncTree changed after failed persist:\n%s", cmp.Diff(before, got))
 	}
 }
+
+// Readers of the syncTree must not wait for a running write to persist: the
+// persist happens outside the reader-visible lock.
+func TestApplyToRunning_ReaderNotBlockedWhilePersisting(t *testing.T) {
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+
+	sc, schema, err := testhelper.InitSDCIOSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	pl := pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))
+	syncTree, err := tree.NewTreeRoot(ctx, tree.NewTreeContext(scb, pl))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+	ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, *tree_persist.Intent) error {
+		close(entered)
+		<-release
+		return nil
+	}).Times(1)
+	ccb.EXPECT().IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
+			close(intentChan)
+			close(errChan)
+		}).AnyTimes()
+
+	d := &Datastore{
+		config:        &config.DatastoreConfig{Name: "ds1"},
+		syncTreeMutex: &sync.RWMutex{},
+		syncTree:      syncTree,
+		taskPool:      pl,
+		cacheClient:   ccb,
+	}
+
+	applyErr := make(chan error, 1)
+	go func() {
+		applyErr <- d.ApplyToRunning(ctx, nil, nil)
+	}()
+	<-entered
+
+	readerGot := make(chan struct{})
+	go func() {
+		d.syncTreeMutex.RLock()
+		_ = d.syncTree
+		d.syncTreeMutex.RUnlock()
+		close(readerGot)
+	}()
+	select {
+	case <-readerGot:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("reader waited on the syncTree lock while the running write was persisting")
+	}
+
+	close(release)
+	if err := <-applyErr; err != nil {
+		t.Fatalf("ApplyToRunning() error = %v", err)
+	}
+}
