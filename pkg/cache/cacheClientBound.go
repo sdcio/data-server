@@ -35,9 +35,8 @@ type BoundIntentWriter interface {
 	IntentDelete(ctx context.Context, intentName string, IgnoreNonExisting bool) error
 }
 
-// BoundRunningStore is RunningStore scoped to one cache instance.
-type BoundRunningStore interface {
-	RunningGet(ctx context.Context) (importer.ImportConfigAdapter, error)
+// BoundRunningPersister is RunningPersister scoped to one cache instance.
+type BoundRunningPersister interface {
 	RunningModify(ctx context.Context, intent *tree_persist.Intent) error
 }
 
@@ -53,7 +52,7 @@ type BoundInstanceLifecycle interface {
 type CacheClientBound interface {
 	BoundIntentReader
 	BoundIntentWriter
-	BoundRunningStore
+	BoundRunningPersister
 	BoundInstanceLifecycle
 }
 
@@ -98,9 +97,6 @@ func (c *CacheClientBoundImpl) IntentExists(ctx context.Context, intentName stri
 }
 func (c *CacheClientBoundImpl) IntentGetAll(ctx context.Context, excludeIntentNames []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
 	c.cacheClient.InstanceIntentGetAll(ctx, c.cacheName, excludeIntentNames, intentChan, errChan)
-}
-func (c *CacheClientBoundImpl) RunningGet(ctx context.Context) (importer.ImportConfigAdapter, error) {
-	return c.cacheClient.InstanceRunningGet(ctx, c.cacheName)
 }
 func (c *CacheClientBoundImpl) RunningModify(ctx context.Context, intent *tree_persist.Intent) error {
 	return c.cacheClient.InstanceRunningModify(ctx, c.cacheName, intent)

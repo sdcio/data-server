@@ -332,14 +332,11 @@ func TestConfigServerCache_InstanceLifecycle(t *testing.T) {
 	}
 }
 
-// TestConfigServerCache_RunningIndependentOfSeam verifies InstanceRunningGet
-// / InstanceRunningModify work purely off the in-memory store, entirely
-// independent of the ConfigSnapshotClient port (which never sees "running" at
-// all under this backend). InstanceRunningGet returns an
-// importer.ImportConfigAdapter (Intent reads return IntentAdapter) rather
-// than the raw *tree_persist.Intent, so the assertions go through its
-// accessors.
-func TestConfigServerCache_RunningIndependentOfSeam(t *testing.T) {
+// TestConfigServerCache_RunningModifyWritesNothingToPort verifies that
+// InstanceRunningModify is a write-only seam under this backend: it succeeds
+// for an existing instance, never touches the ConfigSnapshotClient port (which
+// never sees "running"), and has no read path to return the value through.
+func TestConfigServerCache_RunningModifyWritesNothingToPort(t *testing.T) {
 	ctx := context.Background()
 	c, reader := newTestConfigServerCache(t)
 
@@ -347,25 +344,10 @@ func TestConfigServerCache_RunningIndependentOfSeam(t *testing.T) {
 		t.Fatalf("InstanceCreate() error = %v", err)
 	}
 
-	want := &tree_persist.Intent{IntentName: "running", Priority: 1}
-	if err := c.InstanceRunningModify(ctx, testCacheName, want); err != nil {
+	if err := c.InstanceRunningModify(ctx, testCacheName, &tree_persist.Intent{IntentName: "running", Priority: 1}); err != nil {
 		t.Fatalf("InstanceRunningModify() error = %v", err)
 	}
 
-	got, err := c.InstanceRunningGet(ctx, testCacheName)
-	if err != nil {
-		t.Fatalf("InstanceRunningGet() error = %v", err)
-	}
-	if gotName := got.GetName(); gotName != want.GetIntentName() {
-		t.Errorf("InstanceRunningGet().GetName() = %q, want %q", gotName, want.GetIntentName())
-	}
-	if gotPriority := got.GetPriority(); gotPriority != want.GetPriority() {
-		t.Errorf("InstanceRunningGet().GetPriority() = %d, want %d", gotPriority, want.GetPriority())
-	}
-
-	// The port was never seeded with anything and never asked for
-	// "running" — List/Get must still be untouched (fake has no docs at
-	// all for this target).
 	docs, err := reader.List(ctx, configserver.Target{Namespace: testNamespace, Name: testTarget})
 	if err != nil {
 		t.Fatalf("reader.List() error = %v", err)
@@ -375,35 +357,12 @@ func TestConfigServerCache_RunningIndependentOfSeam(t *testing.T) {
 	}
 }
 
-// TestConfigServerCache_InstanceRunningGet_NotYetModified verifies
-// InstanceRunningGet on a freshly created instance returns an empty
-// (zero-value) adapter rather than an error — InstanceCreate seeds
-// "running" with an empty Intent, same as a freshly created LocalCache
-// instance's running store starts out with no data written to it yet.
-func TestConfigServerCache_InstanceRunningGet_NotYetModified(t *testing.T) {
+func TestConfigServerCache_RunningModify_UnknownInstance(t *testing.T) {
 	ctx := context.Background()
 	c, _ := newTestConfigServerCache(t)
 
-	if err := c.InstanceCreate(ctx, testCacheName); err != nil {
-		t.Fatalf("InstanceCreate() error = %v", err)
-	}
-
-	got, err := c.InstanceRunningGet(ctx, testCacheName)
-	if err != nil {
-		t.Fatalf("InstanceRunningGet() error = %v", err)
-	}
-	if gotName := got.GetName(); gotName != "" {
-		t.Errorf("InstanceRunningGet().GetName() = %q, want empty", gotName)
-	}
-}
-
-func TestConfigServerCache_InstanceRunningGet_UnknownInstance(t *testing.T) {
-	ctx := context.Background()
-	c, _ := newTestConfigServerCache(t)
-
-	_, err := c.InstanceRunningGet(ctx, "unknown")
-	if err == nil {
-		t.Fatal("InstanceRunningGet() on unknown instance: want error, got nil")
+	if err := c.InstanceRunningModify(ctx, "unknown", &tree_persist.Intent{IntentName: "running"}); err == nil {
+		t.Fatal("InstanceRunningModify() on unknown instance: want error, got nil")
 	}
 }
 

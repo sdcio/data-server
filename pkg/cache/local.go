@@ -63,7 +63,7 @@ func (l *LocalCache) decodeIntent(b []byte) (importer.IntentAdapter, error) {
 
 func (l *LocalCache) InstanceIntentGet(ctx context.Context, cacheName string, intentName string) (importer.IntentAdapter, error) {
 	if intentName == consts.RunningIntentName {
-		return nil, fmt.Errorf("intent %q is not accessible via InstanceIntentGet; use InstanceRunningGet", intentName)
+		return nil, fmt.Errorf("intent %q is not accessible via InstanceIntentGet; running has no read path", intentName)
 	}
 	b, err := l.Cache.InstanceIntentGet(ctx, cacheName, intentName)
 	if err != nil {
@@ -148,16 +148,8 @@ func (l *LocalCache) InstanceIntentModify(ctx context.Context, cacheName string,
 	return l.Cache.InstanceIntentModify(ctx, cacheName, intent.GetIntentName(), b)
 }
 
-// InstanceRunningGet loads "running" from the disk store under the running intent name.
-func (l *LocalCache) InstanceRunningGet(ctx context.Context, cacheName string) (importer.ImportConfigAdapter, error) {
-	b, err := l.Cache.InstanceIntentGet(ctx, cacheName, consts.RunningIntentName)
-	if err != nil {
-		return nil, err
-	}
-	return l.decodeIntent(b)
-}
-
 // InstanceRunningModify stores "running" on disk under the running intent name.
+// Nothing reads it back through Client; see RunningPersister.
 func (l *LocalCache) InstanceRunningModify(ctx context.Context, cacheName string, intent *tree_persist.Intent) error {
 	b, err := proto.Marshal(intent)
 	if err != nil {

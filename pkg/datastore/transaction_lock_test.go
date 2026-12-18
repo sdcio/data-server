@@ -16,11 +16,9 @@ import (
 	"github.com/sdcio/data-server/pkg/tree"
 	"github.com/sdcio/data-server/pkg/tree/consts"
 	"github.com/sdcio/data-server/pkg/tree/importer"
-	treeproto "github.com/sdcio/data-server/pkg/tree/importer/proto"
 	treetypes "github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils/testhelper"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
-	"github.com/sdcio/sdc-protos/tree_persist"
 	"go.uber.org/mock/gomock"
 )
 
@@ -45,8 +43,6 @@ func newLockTestDatastore(t *testing.T) (*Datastore, *mocktarget.MockTarget, *mo
 			close(intentChan)
 			close(errChan)
 		}).AnyTimes()
-	ccb.EXPECT().RunningGet(gomock.Any()).
-		Return(treeproto.NewProtoTreeImporter(&tree_persist.Intent{IntentName: consts.RunningIntentName}), nil).AnyTimes()
 
 	sbi := mocktarget.NewMockTarget(ctrl)
 
@@ -60,14 +56,14 @@ func newLockTestDatastore(t *testing.T) (*Datastore, *mocktarget.MockTarget, *mo
 	}
 
 	ds := &Datastore{
-		config:             &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
-		syncTreeMutex:      &sync.RWMutex{},
-		syncTree:           syncTree,
-		taskPool:           pl,
-		cacheClient:        ccb,
-		sbi:                sbi,
-		dmutex:             &sync.Mutex{},
-		schemaClient:       scb,
+		config:        &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
+		syncTreeMutex: &sync.RWMutex{},
+		syncTree:      syncTree,
+		taskPool:      pl,
+		cacheClient:   ccb,
+		sbi:           sbi,
+		dmutex:        &sync.Mutex{},
+		schemaClient:  scb,
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
 	return ds, sbi, ccb

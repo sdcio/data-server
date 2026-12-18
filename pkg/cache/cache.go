@@ -42,17 +42,17 @@ type IntentWriter interface {
 	InstanceIntentDelete(ctx context.Context, cacheName string, intentName string, IgnoreNonExisting bool) error
 }
 
-// RunningStore reads and writes "running", the synced device-state intent.
-// It is independent of Cache.Type: LocalCache keeps it on disk; other
-// backends may keep it in memory.
-type RunningStore interface {
-	InstanceRunningGet(ctx context.Context, cacheName string) (importer.ImportConfigAdapter, error)
+// RunningPersister is a write-only seam for "running", the synced device-state
+// intent. Nothing in data-server reads it back; the datastore serves running
+// from its live syncTree. LocalCache keeps the copy on disk; other backends may
+// discard it.
+type RunningPersister interface {
 	InstanceRunningModify(ctx context.Context, cacheName string, intent *tree_persist.Intent) error
 }
 
-// InstanceLifecycle creates, closes, and enumerates cache instances.
-// On a config-server backend this covers only the in-memory running store,
-// not whether real Intent data exists for a target.
+// InstanceLifecycle creates, closes, and enumerates cache instances. On a
+// config-server backend it tracks instance existence only, not whether real
+// Intent data exists for a target.
 type InstanceLifecycle interface {
 	InstanceCreate(ctx context.Context, cacheInstanceName string) error
 	InstanceDelete(ctx context.Context, cacheInstanceName string) error
@@ -66,6 +66,6 @@ type InstanceLifecycle interface {
 type Client interface {
 	IntentReader
 	IntentWriter
-	RunningStore
+	RunningPersister
 	InstanceLifecycle
 }

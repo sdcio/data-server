@@ -57,16 +57,28 @@ func NewEntry(ctx context.Context, parent api.Entry, pathElemName string, tc api
 }
 
 func (s *sharedEntryAttributes) DeepCopy(tc api.TreeContext, parent api.Entry) (api.Entry, error) {
+	s.schemaMutex.RLock()
+	schema := s.schema
+	s.schemaMutex.RUnlock()
+
+	s.cacheMutex.Lock()
+	var levelCopy *int
+	if s.level != nil {
+		lvl := *s.level
+		levelCopy = &lvl
+	}
+	s.cacheMutex.Unlock()
+
 	result := &sharedEntryAttributes{
 		parent:           parent,
 		pathElemName:     s.pathElemName,
 		childs:           api.NewChildMap(),
-		schema:           s.schema,
+		schema:           schema,
 		treeContext:      tc,
 		choicesResolvers: s.choicesResolvers.DeepCopy(),
 		schemaMutex:      sync.RWMutex{},
 		cacheMutex:       sync.Mutex{},
-		level:            s.level,
+		level:            levelCopy,
 	}
 
 	// copy childs

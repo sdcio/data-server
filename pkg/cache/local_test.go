@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/testing/protocmp"
+
 	cacheconfig "github.com/sdcio/cache/pkg/config"
 	"github.com/sdcio/data-server/pkg/tree/consts"
 	"github.com/sdcio/data-server/pkg/tree/importer"
@@ -63,9 +66,10 @@ func TestLocalCache_InstanceIntentGetRoundTrip(t *testing.T) {
 	}
 }
 
-// TestLocalCache_RunningRoundTrip: InstanceRunningModify then InstanceRunningGet
-// returns the running intent through ImportConfigAdapter.
-func TestLocalCache_RunningRoundTrip(t *testing.T) {
+// TestLocalCache_RunningModifyPersistsUnderRunningName: InstanceRunningModify
+// writes the running intent to disk under the running intent name. There is
+// no Client read path; the test reads the raw store directly.
+func TestLocalCache_RunningModifyPersistsUnderRunningName(t *testing.T) {
 	ctx := context.Background()
 	lc := newTestLocalCache(t)
 
@@ -86,16 +90,16 @@ func TestLocalCache_RunningRoundTrip(t *testing.T) {
 		t.Fatalf("InstanceRunningModify: %v", err)
 	}
 
-	got, err := lc.InstanceRunningGet(ctx, cacheName)
+	raw, err := lc.Cache.InstanceIntentGet(ctx, cacheName, consts.RunningIntentName)
 	if err != nil {
-		t.Fatalf("InstanceRunningGet: %v", err)
+		t.Fatalf("raw InstanceIntentGet: %v", err)
 	}
-
-	if gotName := got.GetName(); gotName != consts.RunningIntentName {
-		t.Errorf("InstanceRunningGet().GetName() = %q, want %q", gotName, consts.RunningIntentName)
+	got := &tree_persist.Intent{}
+	if err := proto.Unmarshal(raw, got); err != nil {
+		t.Fatalf("unmarshal persisted running: %v", err)
 	}
-	if gotPriority := got.GetPriority(); gotPriority != consts.RunningValuesPrio {
-		t.Errorf("InstanceRunningGet().GetPriority() = %d, want %d", gotPriority, consts.RunningValuesPrio)
+	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+		t.Errorf("persisted running mismatch (-want +got):\n%s", diff)
 	}
 }
 

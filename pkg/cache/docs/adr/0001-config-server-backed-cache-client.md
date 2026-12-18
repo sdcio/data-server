@@ -5,6 +5,7 @@
 **Superseded in part by:**
 - [ADR 0003](0003-config-server-write-path-real-last-applied-writes.md) — `InstanceIntentModify`/`InstanceIntentDelete` are no longer unconditional silent no-ops under `Cache.Type: config-server`; they perform real last-applied writes at apply time. The read seam, `"running"` split, and field-mapping table below still stand. The "Scope note" about no local read API also no longer applies: `ConfigSnapshotService` exists and is wired via `GRPCConfigClient`.
 - [ADR 0005](0005-intent-vs-running-adapter-return-type.md) — splits Intent reads onto `importer.IntentAdapter` and keeps Running reads on `importer.ImportConfigAdapter`.
+- [ADR 0006](0006-running-is-live-sync-not-stored.md) — removes `InstanceRunningGet`/`RunningGet` and `ConfigServerCache`'s in-memory `running` map, records that `replaceIntent` reads live `syncTree`, and narrows the cache-side running seam to write-only `RunningPersister` (`RunningModify`).
 
 data-server gains a second `cache.Client` implementation, selected by `Cache.Type: config-server` in the existing `Server.createCacheClient` switch (`pkg/server/cache.go`), that serves real Intent documents by calling a new local unary Get/List surface on the config-server `controller` container colocated 1:1 with data-server in the StatefulSet — instead of persisting its own copy of intent content the way `LocalCache` does today. `"running"` (the synced device-state pseudo-intent) is unaffected by backend choice: it is split out onto its own accessor and always kept as a minimal in-memory, per-instance store, because it was never config-server's data to begin with.
 
@@ -115,7 +116,9 @@ One unary `Get(target, name)` / `List(target)` RPC pair (per the contract above)
 
 ### `"running"` call sites
 
-`replaceIntent` (`pkg/datastore/transaction_rpc.go:101`) calls `RunningGet` instead of `IntentGet(ctx, consts.RunningIntentName)`, and passes the result straight to `root.ImportConfig(...)` — same as the real-intent path, no local wrapping. `writeBackSyncTree` (`pkg/datastore/transaction_rpc.go:476`) calls `RunningModify` instead of `IntentModify`. Neither passes `consts.RunningIntentName` through the generic real-intent surface anymore. `GetIntent`'s own `"running"` branch (`pkg/datastore/intent_rpc.go:66`) is unaffected — it already bypasses the cache entirely and reads the in-memory `syncTree` directly.
+*(Amended by [ADR 0006](0006-running-is-live-sync-not-stored.md): `replaceIntent` reads the live in-memory `syncTree` directly because a stored running copy misses device-side changes, and `InstanceRunningGet`/`RunningGet` are removed. Only the write-only `RunningModify` seam remains.)*
+
+`writeBackSyncTree` (`pkg/datastore/transaction_rpc.go:476`) calls `RunningModify` instead of `IntentModify`. `GetIntent`'s own `"running"` branch (`pkg/datastore/intent_rpc.go:66`) is unaffected — it already bypasses the cache entirely and reads the in-memory `syncTree` directly.
 
 ## Amendment: `InstanceRunningGet` returns `importer.ImportConfigAdapter`
 
