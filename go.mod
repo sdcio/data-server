@@ -4,6 +4,8 @@ go 1.26.0
 
 replace github.com/openconfig/goyang v1.6.3 => github.com/sdcio/goyang v1.6.2-2
 
+replace github.com/sdcio/sdc-protos => github.com/sdcio/sdc-protos v0.0.58-0.20261216084245-090c20b1367e
+
 require (
 	github.com/AlekSi/pointer v1.2.0
 	github.com/beevik/etree v1.8.1
