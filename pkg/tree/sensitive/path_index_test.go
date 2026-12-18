@@ -92,3 +92,37 @@ func TestPathIndex_KeyPrunedMatch(t *testing.T) {
 		}
 	})
 }
+
+func TestPathIndex_CanonicalizesRootBasedAndOrigin(t *testing.T) {
+	elems := []*sdcpb.PathElem{{Name: "interface"}, {Name: "secret"}}
+	rootBased := &sdcpb.Path{Elem: elems, IsRootBased: true}
+	nonRootBased := &sdcpb.Path{Elem: elems, IsRootBased: false}
+	withOrigin := &sdcpb.Path{Elem: elems, IsRootBased: true, Origin: "openconfig"}
+
+	t.Run("non-root-based stored matches root-based lookup", func(t *testing.T) {
+		idx := sensitive.NewPathIndex()
+		idx.Set("intent", []*sdcpb.Path{nonRootBased})
+		if !idx.Contains(rootBased) {
+			t.Error("Contains(rootBased) = false, want true")
+		}
+	})
+
+	t.Run("origin stored matches empty-origin lookup", func(t *testing.T) {
+		idx := sensitive.NewPathIndex()
+		idx.Set("intent", []*sdcpb.Path{withOrigin})
+		if !idx.Contains(rootBased) {
+			t.Error("Contains(rootBased) = false, want true")
+		}
+	})
+
+	t.Run("root-based stored matches non-root-based and origin lookup", func(t *testing.T) {
+		idx := sensitive.NewPathIndex()
+		idx.Set("intent", []*sdcpb.Path{rootBased})
+		if !idx.Contains(nonRootBased) {
+			t.Error("Contains(nonRootBased) = false, want true")
+		}
+		if !idx.Contains(withOrigin) {
+			t.Error("Contains(withOrigin) = false, want true")
+		}
+	})
+}

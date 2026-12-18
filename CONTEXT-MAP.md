@@ -2,7 +2,7 @@
 
 ## Contexts
 
-- [Cache](./pkg/cache/CONTEXT.md) — Client abstraction for per-target Intent and device-state storage
+- **Cache** — Client abstraction for per-target Intent and device-state storage
 - [Tree](./pkg/tree/CONTEXT.md) — In-process config tree, northbound render, and sensitivity redaction
 
 ## Relationships

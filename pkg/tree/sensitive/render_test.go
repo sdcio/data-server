@@ -64,6 +64,13 @@ func TestRender_String(t *testing.T) {
 	}
 }
 
+func TestRender_TypedValueNilStaysNil(t *testing.T) {
+	leaf := fakeLeaf{schema: schemaWith(true), path: &sdcpb.Path{Elem: []*sdcpb.PathElem{{Name: "pw"}}}}
+	if got := sensitive.NewRender(false, nil).TypedValue(leaf, nil); got != nil {
+		t.Errorf("TypedValue(nil) = %v, want nil", got)
+	}
+}
+
 // alwaysContains is a PathChecker that treats every path as marked.
 type alwaysContains struct{}
 

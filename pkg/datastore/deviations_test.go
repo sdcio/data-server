@@ -169,8 +169,8 @@ func TestWatchDeviations_SensitivePathMasking(t *testing.T) {
 			if got := r.GetExpectedValue().GetStringVal(); got != "***" {
 				t.Errorf("patterntest ExpectedValue = %q, want %q", got, "***")
 			}
-			if got := r.GetCurrentValue().GetStringVal(); got != "***" {
-				t.Errorf("patterntest CurrentValue = %q, want %q", got, "***")
+			if got := r.GetCurrentValue(); got != nil {
+				t.Errorf("patterntest CurrentValue = %v, want nil (absent running)", got)
 			}
 		}
 	}

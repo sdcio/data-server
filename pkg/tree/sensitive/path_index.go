@@ -32,6 +32,14 @@ func NewPathIndex() *PathIndex {
 	}
 }
 
+// canonicalPathKey returns the key-pruned, root-based XPath with Origin and Target cleared.
+func canonicalPathKey(p *sdcpb.Path) string {
+	return (&sdcpb.Path{
+		Elem:        p.GetElem(),
+		IsRootBased: true,
+	}).ToXPath(true)
+}
+
 // Set replaces the sensitive paths contributed by intentName with paths.
 // Existing entries for intentName are removed before the new ones are added.
 // Safe to call concurrently.
@@ -48,7 +56,7 @@ func (s *PathIndex) Set(intentName string, paths []*sdcpb.Path) {
 		if p == nil {
 			continue
 		}
-		key := p.ToXPath(true)
+		key := canonicalPathKey(p)
 		s.index[key] = append(s.index[key], intentName)
 		stored = append(stored, p)
 	}
@@ -112,6 +120,6 @@ func (s *PathIndex) Contains(path *sdcpb.Path) bool {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	_, ok := s.index[path.ToXPath(true)]
+	_, ok := s.index[canonicalPathKey(path)]
 	return ok
 }

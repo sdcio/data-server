@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sdcio/data-server/pkg/tree/api"
+	"github.com/sdcio/data-server/pkg/tree/sensitive"
 	"github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
@@ -114,7 +115,19 @@ func toJsonInternal(ctx context.Context, e api.Entry, opts RenderOpts, ietf bool
 			return result, nil
 		}
 
-	case *sdcpb.SchemaElem_Leaflist, *sdcpb.SchemaElem_Field:
+	case *sdcpb.SchemaElem_Leaflist:
+		if e.GetLeafVariants().CanDelete() {
+			return nil, nil
+		}
+		le := e.GetLeafVariants().GetHighestPrecedence(opts.OnlyNewOrUpdated, false, false)
+		if le == nil {
+			return nil, nil
+		}
+		if opts.ShouldRedact(e) {
+			return []any{sensitive.RedactedStringValue}, nil
+		}
+		return utils.GetJsonValue(le.Value(), ietf)
+	case *sdcpb.SchemaElem_Field:
 		if e.GetLeafVariants().CanDelete() {
 			return nil, nil
 		}

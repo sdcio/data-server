@@ -19,6 +19,7 @@ import (
 	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/ops/validation"
 	"github.com/sdcio/data-server/pkg/tree/processors"
+	"github.com/sdcio/data-server/pkg/tree/sensitive"
 	treetypes "github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils"
 	"github.com/sdcio/logger"
@@ -317,9 +318,16 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 		return err
 	}
 
-	// convert updates from cache.Update to sdcpb.Update
-	// adding them to the response
-	result.Update, err = updateToSdcpbUpdate(updates)
+	// convert updates from cache.Update to sdcpb.Update, redacting sensitive values
+	// against both the live index and any sensitive_paths introduced in this transaction.
+	txPaths := sensitive.NewPathIndex()
+	for _, intent := range transaction.GetNewIntents() {
+		if !intent.GetDeleteFlag() && len(intent.GetSensitivePaths()) > 0 {
+			txPaths.Set(intent.GetName(), intent.GetSensitivePaths())
+		}
+	}
+	render := sensitive.NewRender(false, pathCheckerUnion{d.sensitivePathIndex, txPaths})
+	result.Update, err = updateToSdcpbUpdate(updates, render)
 	if err != nil {
 		return err
 	}
@@ -382,6 +390,12 @@ func (d *Datastore) lowlevelTransactionSet(ctx context.Context, transaction *typ
 
 		protoIntent, err := ops.TreeExport(root.Entry, intent.GetName(), intent.GetPriority(), intent.GetOnlyIntended())
 		switch {
+		case errors.Is(err, ops.ErrorIntentNotPresent) && !intent.GetDeleteFlag() && len(intent.GetSensitivePaths()) > 0:
+			protoIntent = &tree_persist.Intent{
+				IntentName:     intent.GetName(),
+				Priority:       intent.GetPriority(),
+				SensitivePaths: intent.GetSensitivePaths(),
+			}
 		case errors.Is(err, ops.ErrorIntentNotPresent):
 			err = d.cacheClient.IntentDelete(ctx, intent.GetName(), intent.GetDeleteIgnoreNonExisting())
 			if err != nil {
@@ -573,14 +587,24 @@ func commitTransaction(ctx context.Context, transaction *types.Transaction, guar
 	return nil
 }
 
-func updateToSdcpbUpdate(lvs api.LeafVariantSlice) ([]*sdcpb.Update, error) {
+type pathCheckerUnion []sensitive.PathChecker
+
+func (u pathCheckerUnion) Contains(p *sdcpb.Path) bool {
+	for _, c := range u {
+		if c != nil && c.Contains(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func updateToSdcpbUpdate(lvs api.LeafVariantSlice, render sensitive.Render) ([]*sdcpb.Update, error) {
 	result := make([]*sdcpb.Update, 0, len(lvs))
 	for _, lv := range lvs {
-		path := lv.GetEntry().SdcpbPath()
-		value := lv.Value()
+		entry := lv.GetEntry()
 		upd := &sdcpb.Update{
-			Path:  path,
-			Value: value,
+			Path:  entry.SdcpbPath(),
+			Value: render.TypedValue(entry, lv.Value()),
 		}
 		result = append(result, upd)
 	}

@@ -557,8 +557,6 @@ func (lv *LeafVariants) GetDeviations(ctx context.Context, ch chan<- *types.Devi
 		if running != nil {
 			currentVal = running.Value()
 		}
-		// When sensitive and running is absent, still emit a redacted CurrentValue
-		// so that the absence of a device value is not exposed.
 		de := types.NewDeviationEntry(highest.Owner(), types.DeviationReasonNotApplied, sdcpbPath).
 			SetExpectedValue(redact(highest.Value())).
 			SetCurrentValue(redact(currentVal))

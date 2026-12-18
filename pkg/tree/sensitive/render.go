@@ -71,7 +71,11 @@ func (r Render) String(leaf Leaf, real string) string {
 }
 
 // TypedValue returns the redaction sentinel when leaf must be redacted, otherwise real.
+// A nil real value stays nil so absent values are not fabricated into a sentinel.
 func (r Render) TypedValue(leaf Leaf, real *sdcpb.TypedValue) *sdcpb.TypedValue {
+	if real == nil {
+		return nil
+	}
 	if r.ShouldRedact(leaf) {
 		return RedactedTypedValue
 	}
