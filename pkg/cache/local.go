@@ -16,6 +16,8 @@ package cache
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/sdcio/cache/pkg/cache"
 	"github.com/sdcio/cache/pkg/config"
@@ -60,11 +62,28 @@ func (l *LocalCache) decodeIntent(b []byte) (importer.IntentAdapter, error) {
 }
 
 func (l *LocalCache) InstanceIntentGet(ctx context.Context, cacheName string, intentName string) (importer.IntentAdapter, error) {
+	if intentName == consts.RunningIntentName {
+		return nil, fmt.Errorf("intent %q is not accessible via InstanceIntentGet; use InstanceRunningGet", intentName)
+	}
 	b, err := l.Cache.InstanceIntentGet(ctx, cacheName, intentName)
 	if err != nil {
 		return nil, err
 	}
 	return l.decodeIntent(b)
+}
+
+func (l *LocalCache) InstanceIntentsList(ctx context.Context, cacheName string) ([]string, error) {
+	names, err := l.Cache.InstanceIntentsList(ctx, cacheName)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]string, 0, len(names))
+	for _, n := range names {
+		if n != consts.RunningIntentName {
+			result = append(result, n)
+		}
+	}
+	return result, nil
 }
 
 func (l *LocalCache) InstanceIntentGetAll(ctx context.Context, cacheName string, excludeIntentNames []string, intentChanOrig chan<- importer.IntentAdapter, errChanOrig chan<- error) {
@@ -77,10 +96,15 @@ func (l *LocalCache) InstanceIntentGetAll(ctx context.Context, cacheName string,
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	exclude := excludeIntentNames
+	if !slices.Contains(exclude, consts.RunningIntentName) {
+		exclude = append(slices.Clone(exclude), consts.RunningIntentName)
+	}
+
 	intentChan := make(chan *types.Intent, 5)
 	errChan := make(chan error, 1)
 
-	go l.Cache.InstanceIntentGetAll(streamCtx, cacheName, excludeIntentNames, intentChan, errChan)
+	go l.Cache.InstanceIntentGetAll(streamCtx, cacheName, exclude, intentChan, errChan)
 
 	for intent := range intentChan {
 		adapter, err := l.decodeIntent(intent.Data())

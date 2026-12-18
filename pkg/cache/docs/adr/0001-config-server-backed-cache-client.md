@@ -1,5 +1,7 @@
 # A config-server-backed `cache.Client` reads real Intents from the colocated `controller`'s cache instead of persisting a local copy
 
+> **Note:** The `ImportConfigAdapter` return-type design below is partially superseded by [ADR 0005](./0005-intent-vs-running-adapter-return-type.md), which splits Intent reads onto `importer.IntentAdapter` and keeps Running reads on `importer.ImportConfigAdapter`.
+
 data-server gains a second `cache.Client` implementation, selected by `Cache.Type: config-server` in the existing `Server.createCacheClient` switch (`pkg/server/cache.go`), that serves real Intent documents by calling a new local unary Get/List surface on the config-server `controller` container colocated 1:1 with data-server in the StatefulSet — instead of persisting its own copy of intent content the way `LocalCache` does today. `"running"` (the synced device-state pseudo-intent) is unaffected by backend choice: it is split out onto its own accessor and always kept as a minimal in-memory, per-instance store, because it was never config-server's data to begin with.
 
 `Cache.Type: local` keeps working completely unmodified — this is an additive backend, not a replacement, and every interface change below is a widening (new methods, or a return-type generalization that `LocalCache` already satisfies trivially) rather than a breaking one for the existing path.

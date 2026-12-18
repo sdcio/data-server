@@ -138,18 +138,6 @@ func TestCacheConfigValidateSetDefaults(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "config-server type survives unchanged",
-			in:   &CacheConfig{Type: "config-server"},
-			check: func(t *testing.T, c *CacheConfig) {
-				if c.Type != "config-server" {
-					t.Errorf("Type = %q, want %q", c.Type, "config-server")
-				}
-				if c.StoreType != "" || c.Dir != "" || c.Address != "" {
-					t.Errorf("expected no defaults to be applied for config-server type, got %+v", c)
-				}
-			},
-		},
-		{
 			name:    "unknown type fails loudly instead of being coerced to local",
 			in:      &CacheConfig{Type: "bogus"},
 			wantErr: true,

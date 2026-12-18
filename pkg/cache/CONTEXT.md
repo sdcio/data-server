@@ -45,6 +45,6 @@ _Avoid_: `IntentDescriptor` for this type; conflating with
 Tree Entry).
 
 **ConfigSnapshotService**:
-The canonical local gRPC seam name for config-server-backed intent reads and
-writes (`Get`/`List`/`Modify`/`Delete`) against `TargetSnapshot` data. _Avoid_:
+The canonical local gRPC seam name for config-server-backed intent access
+against `TargetSnapshot` data. _Avoid_:
 using the older `ConfigReadService` name for current behavior.
