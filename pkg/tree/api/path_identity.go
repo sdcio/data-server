@@ -35,6 +35,30 @@ func LookupChild(childs map[string]Entry, pe *sdcpb.PathElem, path *sdcpb.Path, 
 	return child, ok
 }
 
+// LookupChildByLocalName finds a child by YANG local name in a ChildMap-backed
+// map. It tries the bare local key first, then a unique module-qualified entry.
+func LookupChildByLocalName(childs map[string]Entry, local string) (Entry, bool) {
+	if local == "" || childs == nil {
+		return nil, false
+	}
+	if child, ok := childs[LocalIdentity(local).MapKey()]; ok {
+		return child, true
+	}
+	var found Entry
+	var matches int
+	for key, child := range childs {
+		if child == nil || ParseJSONIETFKey(key).Local != local {
+			continue
+		}
+		matches++
+		found = child
+	}
+	if matches == 1 {
+		return found, true
+	}
+	return nil, false
+}
+
 // MatchesPathElemPrefix reports whether a partial path segment matches this identity.
 func (id NodeIdentity) MatchesPathElemPrefix(partial *sdcpb.PathElem) bool {
 	if partial == nil {

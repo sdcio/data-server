@@ -3,8 +3,10 @@ package api_test
 import (
 	"testing"
 
+	mockTreeEntry "github.com/sdcio/data-server/mocks/mocktreeentry"
 	"github.com/sdcio/data-server/pkg/tree/api"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
+	"go.uber.org/mock/gomock"
 )
 
 func TestNodeIdentityFromPathElem(t *testing.T) {
@@ -29,6 +31,34 @@ func TestNodeIdentityFromPathElem(t *testing.T) {
 	got = api.NodeIdentityFromPathElem(sdcpb.NewPathElem("child", nil), path, 1)
 	if got.Module != "" {
 		t.Fatalf("non-first index must not inherit origin, got %v", got)
+	}
+}
+
+func TestLookupChildByLocalName_moduleQualifiedKey(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	child := mockTreeEntry.NewMockEntry(ctrl)
+
+	modA := api.NodeIdentity{Local: "mandato", Module: "sdcio_model"}
+	childs := map[string]api.Entry{
+		modA.MapKey(): child,
+	}
+	got, ok := api.LookupChildByLocalName(childs, "mandato")
+	if !ok || got != child {
+		t.Fatalf("LookupChildByLocalName: ok=%v got=%v", ok, got)
+	}
+}
+
+func TestLookupChildByLocalName_ambiguousLocal(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	modA := api.NodeIdentity{Local: "router", Module: "mod-a"}
+	modB := api.NodeIdentity{Local: "router", Module: "mod-b"}
+	childs := map[string]api.Entry{
+		modA.MapKey(): mockTreeEntry.NewMockEntry(ctrl),
+		modB.MapKey(): mockTreeEntry.NewMockEntry(ctrl),
+	}
+	_, ok := api.LookupChildByLocalName(childs, "router")
+	if ok {
+		t.Fatal("expected no match when multiple children share the local name")
 	}
 }
 
