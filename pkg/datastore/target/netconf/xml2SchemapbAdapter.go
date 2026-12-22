@@ -146,65 +146,25 @@ func (x *XML2sdcpbConfigAdapter) transformContainer(ctx context.Context, e *etre
 	return nil
 }
 
-func (x *XML2sdcpbConfigAdapter) resolveSchemaLeafType(ctx context.Context, slt *sdcpb.SchemaLeafType, pelems []*sdcpb.PathElem) (*sdcpb.SchemaLeafType, error) {
-	// TODO: can we swap out this logic for slt.LeafrefTargetType?
-	schemaLeafType := slt
-	for schemaLeafType.GetLeafref() != "" {
-
-		lrefPath, err := sdcpb.ParsePath(schemaLeafType.Leafref)
-		if err != nil {
-			return nil, err
+// resolveLeafrefType follows a chain of leafrefs to the first non-leafref type.
+// Types that are not leafrefs are returned unchanged. It fails if the schema
+// carries no target type for a leafref.
+func resolveLeafrefType(slt *sdcpb.SchemaLeafType) (*sdcpb.SchemaLeafType, error) {
+	for slt.GetLeafref() != "" {
+		target := slt.GetLeafrefTargetType()
+		if target == nil {
+			return nil, fmt.Errorf("leafref [%s] has no resolved target type", slt.GetLeafref())
 		}
-
-		err = lrefPath.NormalizedAbsPath(&sdcpb.Path{Elem: pelems, IsRootBased: true})
-		if err != nil {
-			return nil, err
-		}
-
-		schema, err := x.schemaClient.GetSchemaSdcpbPath(ctx, lrefPath)
-		if err != nil {
-			return nil, err
-		}
-
-		switch se := schema.GetSchema().GetSchema().(type) {
-		case *sdcpb.SchemaElem_Leaflist:
-			schemaLeafType = se.Leaflist.GetType()
-		case *sdcpb.SchemaElem_Field:
-			schemaLeafType = se.Field.GetType()
-		default:
-			return nil, fmt.Errorf("leafref [%s] has non-field or leaflist target type [%T]", slt.GetLeafref(), se)
-		}
+		slt = target
 	}
-	return schemaLeafType, nil
+	return slt, nil
 }
 
 // transformField transforms an etree.element of a configuration as an update into the provided *sdcpb.Notification.
 func (x *XML2sdcpbConfigAdapter) transformField(ctx context.Context, e *etree.Element, path *sdcpb.Path, ls *sdcpb.LeafSchema, result *sdcpb.Notification) error {
-	schemaLeafType := ls.GetType()
-	for schemaLeafType.GetLeafref() != "" {
-
-		lrefPath, err := sdcpb.ParsePath(ls.Type.Leafref)
-		if err != nil {
-			return err
-		}
-		err = lrefPath.NormalizedAbsPath(path)
-		if err != nil {
-			return err
-		}
-
-		schema, err := x.schemaClient.GetSchemaSdcpbPath(ctx, lrefPath)
-		if err != nil {
-			return err
-		}
-
-		switch se := schema.GetSchema().GetSchema().(type) {
-		case *sdcpb.SchemaElem_Leaflist:
-			schemaLeafType = se.Leaflist.GetType()
-		case *sdcpb.SchemaElem_Field:
-			schemaLeafType = se.Field.GetType()
-		default:
-			return fmt.Errorf("node [%s] with leafref [%s] has non-field or leaflist target type [%T]", e.GetPath(), ls.GetType().GetLeafref(), se)
-		}
+	schemaLeafType, err := resolveLeafrefType(ls.GetType())
+	if err != nil {
+		return fmt.Errorf("failed to resolve type of node %s: %w", e.GetPath(), err)
 	}
 
 	// process terminal values
@@ -235,7 +195,7 @@ func (x *XML2sdcpbConfigAdapter) transformField(ctx context.Context, e *etree.El
 // A new TransformationContext is created when entering a new container. And the appropriate actions are taken when a container is exited.
 // Meaning the LeafLists will then be transformed into a single update with a sdcpb.TypedValue_LeaflistVal with all the values.
 func (x *XML2sdcpbConfigAdapter) transformLeafList(ctx context.Context, e *etree.Element, pelems []*sdcpb.PathElem, lls *sdcpb.LeafListSchema, tc *TransformationContext) error {
-	slt, err := x.resolveSchemaLeafType(ctx, lls.GetType(), pelems)
+	slt, err := resolveLeafrefType(lls.GetType())
 	if err != nil {
 		return fmt.Errorf("failed to resolve type of node %s: %w", e.GetPath(), err)
 	}
