@@ -38,7 +38,7 @@ func TestXML2sdcpbConfigAdapter_Transform_ChainedLeafref(t *testing.T) {
 		name string
 		// midRef is the leafref path of /mid/nested/item, which targets /mid/nested/target.
 		midRef  string
-		refElem func(slt *sdcpb.SchemaLeafType) *sdcpb.SchemaElem
+		refElem func(name string, slt *sdcpb.SchemaLeafType) *sdcpb.SchemaElem
 		// unresolved omits the target type from the referencing node.
 		unresolved bool
 		want       *sdcpb.TypedValue
@@ -47,31 +47,31 @@ func TestXML2sdcpbConfigAdapter_Transform_ChainedLeafref(t *testing.T) {
 		{
 			name:    "leaf, absolute chain",
 			midRef:  "/mid/nested/target",
-			refElem: func(slt *sdcpb.SchemaLeafType) *sdcpb.SchemaElem { return field("item", slt) },
+			refElem: field,
 			want:    intVal,
 		},
 		{
 			name:    "leaf, relative second hop",
 			midRef:  "../target",
-			refElem: func(slt *sdcpb.SchemaLeafType) *sdcpb.SchemaElem { return field("item", slt) },
+			refElem: field,
 			want:    intVal,
 		},
 		{
 			name:    "leaf-list, absolute chain",
 			midRef:  "/mid/nested/target",
-			refElem: func(slt *sdcpb.SchemaLeafType) *sdcpb.SchemaElem { return leaflist("item", slt) },
+			refElem: leaflist,
 			want:    intListVal,
 		},
 		{
 			name:    "leaf-list, relative second hop",
 			midRef:  "../target",
-			refElem: func(slt *sdcpb.SchemaLeafType) *sdcpb.SchemaElem { return leaflist("item", slt) },
+			refElem: leaflist,
 			want:    intListVal,
 		},
 		{
 			name:       "missing target type",
 			midRef:     "../target",
-			refElem:    func(slt *sdcpb.SchemaLeafType) *sdcpb.SchemaElem { return field("item", slt) },
+			refElem:    field,
 			unresolved: true,
 			wantErr:    true,
 		},
@@ -89,7 +89,7 @@ func TestXML2sdcpbConfigAdapter_Transform_ChainedLeafref(t *testing.T) {
 			}
 			schemas := map[string]*sdcpb.SchemaElem{
 				"/ref":               container("ref"),
-				"/ref/item":          tt.refElem(refType),
+				"/ref/item":          tt.refElem("item", refType),
 				"/mid/nested/item":   field("item", midType),
 				"/mid/nested/target": field("target", int32Type),
 			}
