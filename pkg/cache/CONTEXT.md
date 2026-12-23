@@ -33,12 +33,22 @@ concept (a branch-local Go DTO name for the ConfigSnapshotService
 interchange shape — not a term in this language).
 
 **Running**:
-The synced, on-device configuration state — produced and consumed entirely
-in-process (`ops.TreeExport` / `ImportConfigAdapter`), never authored
-northbound. Not an `Intent`: it is exempt from the `Client.InstanceIntent*`
-family (own accessors, own storage, excluded from `InstanceIntentGetAll`)
-under every backend, because it was never config-server's data to begin with.
-_Avoid_: calling it an intent, "the running intent" as a `Client`-level type.
+The datastore's live view of on-device configuration state — last observed by
+target sync and updated optimistically on accepted pushes until the next sync
+corrects it. Never authored northbound and not an `Intent`: it lives in the
+in-memory `syncTree` (serving `GetIntent` and `replaceIntent` directly) and
+crosses `pkg/cache` only through the write-only `RunningPersister` seam
+(`RunningModify`), with no cache read path.
+_Avoid_: calling it an intent, "the running intent" as a `Client`-level type,
+or `RunningStore` for the cache-side seam (reserved for `target/types.RunningStore`).
+
+**Recovery**:
+Cold-start replay of **Last-applied** intents into the datastore on target
+bring-up, driven by config-server (`RecoverConfigs` via `TransactionSet` with
+`PreviouslyApplied`). Requires a connected device and never reads a stored
+**Running** snapshot.
+_Avoid_: conflating with `replaceIntent` or assuming stored Running is
+reloaded at startup.
 
 **Orphan**:
 Deletion policy for an Intent: drop it from the intended store (stop
@@ -50,8 +60,8 @@ same bit. _Avoid_: a second meaning for leaf-variant "orphan delete"
 
 **ImportConfigAdapter**:
 The mechanical shape ready to hand to `Tree.ImportConfig` (tree walk plus
-import-needed metadata: name, priority, deletes, non-revertive). Returned
-directly by Running reads (`InstanceRunningGet`). Intent reads return
+import-needed metadata: name, priority, deletes, non-revertive). Implemented
+by device/running importers (JSON/XML/proto); Intent reads return
 `IntentAdapter`, which embeds this shape. _Avoid_: putting Orphan or path
 markers on this interface; those are Intent-only (see **IntentAdapter**).
 

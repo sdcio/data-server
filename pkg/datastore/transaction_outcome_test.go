@@ -43,9 +43,6 @@ type outcomeFixture struct {
 	ccb *mockcacheclient.MockCacheClientBound
 	// storeReadErr, when set, fails reading the stored intents.
 	storeReadErr error
-	// storedRunning, when set, is Running as the running store returns it;
-	// otherwise the store holds an empty Running.
-	storedRunning *tree_persist.Intent
 }
 
 // storedIntent is an intent in the intended store before the transaction.
@@ -89,13 +86,6 @@ func newOutcomeFixture(t *testing.T, stored ...storedIntent) *outcomeFixture {
 			close(intentChan)
 			close(errChan)
 		}).AnyTimes()
-	ccb.EXPECT().RunningGet(gomock.Any()).
-		DoAndReturn(func(context.Context) (importer.ImportConfigAdapter, error) {
-			if f.storedRunning != nil {
-				return treeproto.NewProtoTreeImporter(f.storedRunning), nil
-			}
-			return treeproto.NewProtoTreeImporter(&tree_persist.Intent{IntentName: consts.RunningIntentName}), nil
-		}).AnyTimes()
 
 	sbi := mocktarget.NewMockTarget(ctrl)
 
@@ -109,14 +99,14 @@ func newOutcomeFixture(t *testing.T, stored ...storedIntent) *outcomeFixture {
 	}
 
 	ds := &Datastore{
-		config:             &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
-		syncTreeMutex:      &sync.RWMutex{},
-		syncTree:           syncTree,
-		taskPool:           pl,
-		cacheClient:        ccb,
-		sbi:                sbi,
-		dmutex:             &sync.Mutex{},
-		schemaClient:       scb,
+		config:        &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
+		syncTreeMutex: &sync.RWMutex{},
+		syncTree:      syncTree,
+		taskPool:      pl,
+		cacheClient:   ccb,
+		sbi:           sbi,
+		dmutex:        &sync.Mutex{},
+		schemaClient:  scb,
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
 	f.ds, f.sbi, f.ccb = ds, sbi, ccb
@@ -860,25 +850,6 @@ func TestTransactionSet_ReplaceDryRunReportsSuccessWhenItWouldCommit(t *testing.
 	})
 }
 
-// A replace alone sets the device once: after the replace nothing else of the
-// request changes the device.
-// The device lost content outside a transaction (e.g. a reset), which the
-// running store still holds; the replace is checked against the device as
-// synced, not against that stale content.
-func TestTransactionSet_ReplaceIgnoresStaleContentOfTheRunningStore(t *testing.T) {
-	f := newOutcomeFixture(t)
-	f.storedRunning = storedIntentProto(t, f.scb, storedIntent{name: consts.RunningIntentName, priority: consts.RunningValuesPrio, doc: invalidPatternDoc})
-	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
-	f.ccb.EXPECT().RunningModify(gomock.Any(), intentNamed(consts.RunningIntentName)).Return(nil).Times(2)
-
-	rsp, err := f.ds.TransactionSet(context.Background(), "tx", nil, f.replace(t, replacedDoc), time.Minute, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	assertAllSucceeded(t, rsp, consts.ReplaceIntentName)
-}
-
 func TestTransactionSet_ReplaceAloneCommits(t *testing.T) {
 	f := newOutcomeFixture(t)
 	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
@@ -1084,9 +1055,8 @@ func TestTransactionSet_DeleteOfChoiceContentOnTheDeviceDeletesIt(t *testing.T) 
 	}
 }
 
-// The replace path reads Running from the store, so a transaction deleting
-// everything the device held must store the empty Running instead of keeping
-// the deleted content there.
+// A transaction deleting everything the device held must store the empty
+// Running instead of keeping the deleted content in the stored copy.
 func TestTransactionSet_DeletingAllOfRunningStoresAnEmptyRunning(t *testing.T) {
 	doc := interfaceDoc("ethernet-1/1", "only content")
 	f := newOutcomeFixture(t, storedIntent{name: "deleted", priority: 10, doc: doc})

@@ -3,10 +3,12 @@ package datastore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/openconfig/ygot/ygot"
@@ -147,6 +149,7 @@ func TestApplyToRunning(t *testing.T) {
 			wantErr: false,
 			cacheClientFunc: func(ctrl *gomock.Controller) *mockcacheclient.MockCacheClientBound {
 				ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+				ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(nil).Times(1)
 				ccb.EXPECT().
 					IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 					DoAndReturn(func(ctx context.Context, excludeIntentNames []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
@@ -257,6 +260,7 @@ func TestApplyToRunning(t *testing.T) {
 			wantErr: false,
 			cacheClientFunc: func(ctrl *gomock.Controller) *mockcacheclient.MockCacheClientBound {
 				ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+				ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(nil).Times(1)
 				ccb.EXPECT().
 					IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 					DoAndReturn(func(ctx context.Context, excludeIntentNames []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
@@ -369,6 +373,7 @@ func TestApplyToRunning(t *testing.T) {
 			wantErr: false,
 			cacheClientFunc: func(ctrl *gomock.Controller) *mockcacheclient.MockCacheClientBound {
 				ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+				ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(nil).Times(1)
 				ccb.EXPECT().
 					IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 					DoAndReturn(func(ctx context.Context, excludeIntentNames []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
@@ -434,18 +439,18 @@ func TestApplyToRunning(t *testing.T) {
 				t.Fatalf("failed to finish insertion phase: %v", err)
 			}
 
-			fmt.Println(syncTree.String())
+			fmt.Println(datastore.syncTree.String())
 
 			resetFlagsProcessorParams := &processors.ResetFlagsProcessorParams{NewFlag: true, UpdateFlag: true}
 			rpf := processors.NewResetFlagsProcessor(resetFlagsProcessorParams)
-			err = rpf.Run(syncTree.Entry, datastore.taskPool)
+			err = rpf.Run(datastore.syncTree.Entry, datastore.taskPool)
 			if err != nil {
 				t.Fatalf("failed to reset flags: %v", err)
 			}
 
 			fmt.Println("Adjusted flags count:", rpf.GetAdjustedFlagsCount())
 
-			if diff := cmp.Diff(resultRoot.String(), syncTree.String()); diff != "" {
+			if diff := cmp.Diff(resultRoot.String(), datastore.syncTree.String()); diff != "" {
 				t.Errorf("mismatch (-want +got):\n%s", diff)
 			}
 		})
@@ -595,6 +600,242 @@ func TestPerformRevert_AppliesWhenDatastoreUnlocked(t *testing.T) {
 
 	if err := f.ds.performRevert(context.Background(), f.revertTree); err != nil {
 		t.Fatalf("performRevert() error = %v, want nil", err)
+	}
+}
+
+// A sync whose running write fails must leave the syncTree as it was: the
+// changes are made on a copy that only replaces the syncTree once persisted.
+func TestApplyToRunning_PersistFailureLeavesSyncTreeUnchanged(t *testing.T) {
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+
+	sc, schema, err := testhelper.InitSDCIOSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	pl := pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))
+
+	syncTree, err := tree.NewTreeRoot(ctx, tree.NewTreeContext(scb, pl))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, err := types.ExpandAndConvertIntent(ctx, scb, consts.RunningIntentName, consts.RunningValuesPrio, []*sdcpb.Update{{
+		Path:  &sdcpb.Path{},
+		Value: &sdcpb.TypedValue{Value: &sdcpb.TypedValue_JsonVal{JsonVal: []byte(interfaceDoc("ethernet-1/1", "before"))}},
+	}}, time.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syncTree.AddUpdatesRecursive(ctx, updates, types.NewUpdateInsertFlags()); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncTree.FinishInsertionPhase(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := syncTree.String()
+
+	ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+	ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(errors.New("disk full")).Times(1)
+
+	d := &Datastore{
+		config:        &config.DatastoreConfig{Name: "ds1"},
+		syncTreeMutex: &sync.RWMutex{},
+		syncTree:      syncTree,
+		taskPool:      pl,
+		cacheClient:   ccb,
+	}
+	deleteAll := []*sdcpb.Path{{Elem: []*sdcpb.PathElem{}}}
+	if err := d.ApplyToRunning(ctx, deleteAll, nil); err == nil {
+		t.Fatal("ApplyToRunning() error = nil, want the persist failure")
+	}
+	if d.syncTree != syncTree {
+		t.Error("syncTree was replaced despite the failed persist")
+	}
+	if got := d.syncTree.String(); got != before {
+		t.Errorf("syncTree changed after failed persist:\n%s", cmp.Diff(before, got))
+	}
+}
+
+// Readers of the syncTree must not wait for a running write to persist: the
+// persist happens outside the reader-visible lock.
+func TestApplyToRunning_ReaderNotBlockedWhilePersisting(t *testing.T) {
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+
+	sc, schema, err := testhelper.InitSDCIOSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scb := schemaClient.NewSchemaClientBound(schema, sc)
+	pl := pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))
+	syncTree, err := tree.NewTreeRoot(ctx, tree.NewTreeContext(scb, pl))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+	ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, *tree_persist.Intent) error {
+		close(entered)
+		<-release
+		return nil
+	}).Times(1)
+	ccb.EXPECT().IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
+			close(intentChan)
+			close(errChan)
+		}).AnyTimes()
+
+	d := &Datastore{
+		config:        &config.DatastoreConfig{Name: "ds1"},
+		syncTreeMutex: &sync.RWMutex{},
+		syncTree:      syncTree,
+		taskPool:      pl,
+		cacheClient:   ccb,
+	}
+
+	applyErr := make(chan error, 1)
+	go func() {
+		applyErr <- d.ApplyToRunning(ctx, nil, nil)
+	}()
+	<-entered
+
+	readerGot := make(chan struct{})
+	go func() {
+		d.syncTreeMutex.RLock()
+		_ = d.syncTree
+		d.syncTreeMutex.RUnlock()
+		close(readerGot)
+	}()
+	select {
+	case <-readerGot:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("reader waited on the syncTree lock while the running write was persisting")
+	}
+
+	close(release)
+	if err := <-applyErr; err != nil {
+		t.Fatalf("ApplyToRunning() error = %v", err)
+	}
+}
+
+// Concurrent GetIntent("running"), BlameConfig (DeepCopy under RLock), String
+// (lazy GetLevel cache), and ApplyToRunning on a tree with YANG choices must be
+// race-free and return coherent snapshots.
+func TestSyncTree_ConcurrentGetIntentAndApplyToRunning(t *testing.T) {
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+
+	sc, schema, err := testhelper.InitSDCIOSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scb := schemaClient.NewRegistry(sc).GetOrCreate(schema)
+	t.Cleanup(scb.Close)
+	pl := pool.NewSharedTaskPool(ctx, runtime.GOMAXPROCS(0))
+
+	syncTree, err := tree.NewTreeRoot(ctx, tree.NewTreeContext(scb, pl))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initJSON := map[string]any{
+		"choices": map[string]any{
+			"case1": map[string]any{
+				"case-elem": map[string]any{"elem": "init"},
+			},
+		},
+		"interface": []any{
+			map[string]any{"name": "ethernet-1/1", "description": "init"},
+		},
+	}
+	if _, err := syncTree.ImportConfig(ctx, &sdcpb.Path{}, jsonImporter.NewJsonTreeImporter(initJSON, consts.RunningIntentName, consts.RunningValuesPrio, false), types.NewUpdateInsertFlags(), pl); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncTree.FinishInsertionPhase(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
+	ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	ccb.EXPECT().IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
+			close(intentChan)
+			close(errChan)
+		}).AnyTimes()
+
+	d := &Datastore{
+		config:        &config.DatastoreConfig{Name: "ds1"},
+		dmutex:        &sync.Mutex{},
+		syncTreeMutex: &sync.RWMutex{},
+		syncTree:      syncTree,
+		taskPool:      pl,
+		cacheClient:   ccb,
+		schemaClient:  scb,
+		sensitivity:   newNorthboundSensitivity(),
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+
+	// Writer: repeatedly syncs alternating choice cases and interface descriptions.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		rootDelete := []*sdcpb.Path{{Elem: []*sdcpb.PathElem{}}}
+		for i := 0; i < 15; i++ {
+			caseKey := "case1"
+			if i%2 == 1 {
+				caseKey = "case2"
+			}
+			doc := map[string]any{
+				"choices": map[string]any{
+					caseKey: map[string]any{"log": true},
+				},
+				"interface": []any{
+					map[string]any{"name": "ethernet-1/1", "description": fmt.Sprintf("iter-%d", i)},
+				},
+			}
+			imp := jsonImporter.NewJsonTreeImporter(doc, consts.RunningIntentName, consts.RunningValuesPrio, false)
+			if err := d.ApplyToRunning(ctx, rootDelete, imp); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+
+	// Readers: concurrent GetIntent("running") + ToJson (outside RLock), BlameConfig (DeepCopy), and String (GetLevel).
+	for r := 0; r < 3; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				resp, err := d.GetIntent(ctx, GetIntentOpts{IntentName: consts.RunningIntentName})
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := resp.ToJson(ctx); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := d.BlameConfig(ctx, BlameConfigOpts{}); err != nil {
+					errCh <- err
+					return
+				}
+				d.syncTreeMutex.RLock()
+				_ = d.syncTree.String()
+				d.syncTreeMutex.RUnlock()
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent operation failed: %v", err)
 	}
 }
 

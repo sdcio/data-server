@@ -151,47 +151,32 @@ func (mr *MockIntentWriterMockRecorder) InstanceIntentModify(ctx, cacheName, int
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstanceIntentModify", reflect.TypeOf((*MockIntentWriter)(nil).InstanceIntentModify), ctx, cacheName, intent)
 }
 
-// MockRunningStore is a mock of RunningStore interface.
-type MockRunningStore struct {
+// MockRunningPersister is a mock of RunningPersister interface.
+type MockRunningPersister struct {
 	ctrl     *gomock.Controller
-	recorder *MockRunningStoreMockRecorder
+	recorder *MockRunningPersisterMockRecorder
 	isgomock struct{}
 }
 
-// MockRunningStoreMockRecorder is the mock recorder for MockRunningStore.
-type MockRunningStoreMockRecorder struct {
-	mock *MockRunningStore
+// MockRunningPersisterMockRecorder is the mock recorder for MockRunningPersister.
+type MockRunningPersisterMockRecorder struct {
+	mock *MockRunningPersister
 }
 
-// NewMockRunningStore creates a new mock instance.
-func NewMockRunningStore(ctrl *gomock.Controller) *MockRunningStore {
-	mock := &MockRunningStore{ctrl: ctrl}
-	mock.recorder = &MockRunningStoreMockRecorder{mock}
+// NewMockRunningPersister creates a new mock instance.
+func NewMockRunningPersister(ctrl *gomock.Controller) *MockRunningPersister {
+	mock := &MockRunningPersister{ctrl: ctrl}
+	mock.recorder = &MockRunningPersisterMockRecorder{mock}
 	return mock
 }
 
 // EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockRunningStore) EXPECT() *MockRunningStoreMockRecorder {
+func (m *MockRunningPersister) EXPECT() *MockRunningPersisterMockRecorder {
 	return m.recorder
 }
 
-// InstanceRunningGet mocks base method.
-func (m *MockRunningStore) InstanceRunningGet(ctx context.Context, cacheName string) (importer.ImportConfigAdapter, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InstanceRunningGet", ctx, cacheName)
-	ret0, _ := ret[0].(importer.ImportConfigAdapter)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// InstanceRunningGet indicates an expected call of InstanceRunningGet.
-func (mr *MockRunningStoreMockRecorder) InstanceRunningGet(ctx, cacheName any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstanceRunningGet", reflect.TypeOf((*MockRunningStore)(nil).InstanceRunningGet), ctx, cacheName)
-}
-
 // InstanceRunningModify mocks base method.
-func (m *MockRunningStore) InstanceRunningModify(ctx context.Context, cacheName string, intent *tree_persist.Intent) error {
+func (m *MockRunningPersister) InstanceRunningModify(ctx context.Context, cacheName string, intent *tree_persist.Intent) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "InstanceRunningModify", ctx, cacheName, intent)
 	ret0, _ := ret[0].(error)
@@ -199,9 +184,9 @@ func (m *MockRunningStore) InstanceRunningModify(ctx context.Context, cacheName 
 }
 
 // InstanceRunningModify indicates an expected call of InstanceRunningModify.
-func (mr *MockRunningStoreMockRecorder) InstanceRunningModify(ctx, cacheName, intent any) *gomock.Call {
+func (mr *MockRunningPersisterMockRecorder) InstanceRunningModify(ctx, cacheName, intent any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstanceRunningModify", reflect.TypeOf((*MockRunningStore)(nil).InstanceRunningModify), ctx, cacheName, intent)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstanceRunningModify", reflect.TypeOf((*MockRunningPersister)(nil).InstanceRunningModify), ctx, cacheName, intent)
 }
 
 // MockInstanceLifecycle is a mock of InstanceLifecycle interface.
@@ -461,21 +446,6 @@ func (m *MockClient) InstanceIntentsList(ctx context.Context, cacheInstanceName 
 func (mr *MockClientMockRecorder) InstanceIntentsList(ctx, cacheInstanceName any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstanceIntentsList", reflect.TypeOf((*MockClient)(nil).InstanceIntentsList), ctx, cacheInstanceName)
-}
-
-// InstanceRunningGet mocks base method.
-func (m *MockClient) InstanceRunningGet(ctx context.Context, cacheName string) (importer.ImportConfigAdapter, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InstanceRunningGet", ctx, cacheName)
-	ret0, _ := ret[0].(importer.ImportConfigAdapter)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// InstanceRunningGet indicates an expected call of InstanceRunningGet.
-func (mr *MockClientMockRecorder) InstanceRunningGet(ctx, cacheName any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstanceRunningGet", reflect.TypeOf((*MockClient)(nil).InstanceRunningGet), ctx, cacheName)
 }
 
 // InstanceRunningModify mocks base method.

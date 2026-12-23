@@ -23,9 +23,7 @@ import (
 	"github.com/sdcio/data-server/pkg/cache/configserver"
 	"github.com/sdcio/data-server/pkg/cache/configsnapshot"
 	"github.com/sdcio/data-server/pkg/tree/importer"
-	treeproto "github.com/sdcio/data-server/pkg/tree/importer/proto"
 	"github.com/sdcio/sdc-protos/tree_persist"
-	"google.golang.org/protobuf/proto"
 )
 
 // ConfigServerCache is the Cache.Type: config-server Client: real Intents
@@ -35,14 +33,13 @@ import (
 // through synchronously at apply time, the same moment Cache.Type: local
 // persists last-applied, so last-applied never lags behind southbound apply
 // (see pkg/cache/docs/adr/0003-config-server-write-path-real-last-applied-writes.md).
-// "running" is unaffected by backend choice (see the ADR): it is kept in its
-// own independent in-memory, per-instance store, entirely separate from the
-// port.
+// "running" never reaches this backend's port; InstanceRunningModify is a no-op
+// write after an existence check (see RunningPersister).
 type ConfigServerCache struct {
 	client configserver.ConfigSnapshotClient
 
-	mu      sync.RWMutex
-	running map[string]*tree_persist.Intent
+	mu        sync.RWMutex
+	instances map[string]struct{}
 }
 
 // NewConfigServerCache returns a Client backed by client for real Intents.
@@ -53,8 +50,8 @@ type ConfigServerCache struct {
 // through the ConfigSnapshotClient port to config-server).
 func NewConfigServerCache(client configserver.ConfigSnapshotClient) *ConfigServerCache {
 	return &ConfigServerCache{
-		client:  client,
-		running: map[string]*tree_persist.Intent{},
+		client:    client,
+		instances: map[string]struct{}{},
 	}
 }
 
@@ -67,8 +64,8 @@ func (c *ConfigServerCache) target(cacheInstanceName string) (configserver.Targe
 }
 
 // InstanceCreate/InstanceDelete/InstanceClose/InstanceExists/InstancesList
-// only manage the independent "running" store: real intents live in
-// config-server, never locally, so there is nothing else to create/delete.
+// track instance existence only: real intents live in config-server, never
+// locally, so there is no per-instance data to create or delete.
 
 // InstanceCreate/InstanceDelete error on an already-existing/missing
 // instance, mirroring the error semantics of the underlying
@@ -80,24 +77,20 @@ func (c *ConfigServerCache) InstanceCreate(ctx context.Context, cacheInstanceNam
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, exists := c.running[cacheInstanceName]; exists {
+	if _, exists := c.instances[cacheInstanceName]; exists {
 		return fmt.Errorf("configserver cache: instance %q already exists", cacheInstanceName)
 	}
-	// Seed with an empty Intent rather than nil: InstanceRunningGet has
-	// nothing special to do for "not yet modified" beyond returning that
-	// empty value, same as a freshly created LocalCache instance's running
-	// store starts out with no data written to it yet.
-	c.running[cacheInstanceName] = &tree_persist.Intent{}
+	c.instances[cacheInstanceName] = struct{}{}
 	return nil
 }
 
 func (c *ConfigServerCache) InstanceDelete(ctx context.Context, cacheInstanceName string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, exists := c.running[cacheInstanceName]; !exists {
+	if _, exists := c.instances[cacheInstanceName]; !exists {
 		return fmt.Errorf("configserver cache: instance %q does not exist", cacheInstanceName)
 	}
-	delete(c.running, cacheInstanceName)
+	delete(c.instances, cacheInstanceName)
 	return nil
 }
 
@@ -115,15 +108,15 @@ func (c *ConfigServerCache) InstanceClose(ctx context.Context, cacheInstanceName
 func (c *ConfigServerCache) InstanceExists(ctx context.Context, cacheInstanceName string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	_, exists := c.running[cacheInstanceName]
+	_, exists := c.instances[cacheInstanceName]
 	return exists
 }
 
 func (c *ConfigServerCache) InstancesList(ctx context.Context) []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	result := make([]string, 0, len(c.running))
-	for name := range c.running {
+	result := make([]string, 0, len(c.instances))
+	for name := range c.instances {
 		result = append(result, name)
 	}
 	return result
@@ -220,31 +213,14 @@ func (c *ConfigServerCache) InstanceIntentGetAll(ctx context.Context, cacheName 
 	}
 }
 
-// InstanceRunningGet/InstanceRunningModify back "running" with its own
-// independent in-memory, per-instance store — entirely separate from the
-// port, since "running" never touches config-server under any backend.
-
-func (c *ConfigServerCache) InstanceRunningGet(ctx context.Context, cacheName string) (importer.ImportConfigAdapter, error) {
+// InstanceRunningModify validates the instance exists and discards the
+// payload: running is not stored under this backend, and nothing reads it.
+func (c *ConfigServerCache) InstanceRunningModify(ctx context.Context, cacheName string, intent *tree_persist.Intent) error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	intent, exists := c.running[cacheName]
-	if !exists {
-		return nil, fmt.Errorf("configserver cache: instance %q does not exist", cacheName)
-	}
-	return treeproto.NewProtoTreeImporter(proto.Clone(intent).(*tree_persist.Intent)), nil
-}
-
-func (c *ConfigServerCache) InstanceRunningModify(ctx context.Context, cacheName string, intent *tree_persist.Intent) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, exists := c.running[cacheName]; !exists {
+	if _, exists := c.instances[cacheName]; !exists {
 		return fmt.Errorf("configserver cache: instance %q does not exist", cacheName)
 	}
-	if intent == nil {
-		c.running[cacheName] = &tree_persist.Intent{}
-		return nil
-	}
-	c.running[cacheName] = proto.Clone(intent).(*tree_persist.Intent)
 	return nil
 }
 
@@ -286,7 +262,7 @@ func (c *ConfigServerCache) InstanceIntentDelete(ctx context.Context, cacheName 
 var (
 	_ IntentReader      = (*ConfigServerCache)(nil)
 	_ IntentWriter      = (*ConfigServerCache)(nil)
-	_ RunningStore      = (*ConfigServerCache)(nil)
+	_ RunningPersister  = (*ConfigServerCache)(nil)
 	_ InstanceLifecycle = (*ConfigServerCache)(nil)
 	_ Client            = (*ConfigServerCache)(nil)
 )
