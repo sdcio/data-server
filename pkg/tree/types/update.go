@@ -77,8 +77,18 @@ func (u *Update) SetPriority(prio int32) *Update {
 	return u
 }
 
+// Timestamp returns the time in Unix nanoseconds the value was set; 0 if unknown.
 func (u *Update) Timestamp() int64 {
 	return u.timestamp
+}
+
+func (u *Update) SetTimestamp(ts int64) *Update {
+	u.timestamp = ts
+	return u
+}
+
+func (u *Update) Precedence() Precedence {
+	return Precedence{Priority: u.priority, Timestamp: u.timestamp, Owner: u.intentName}
 }
 
 func (u *Update) Value() *sdcpb.TypedValue {

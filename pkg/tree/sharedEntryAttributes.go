@@ -3,7 +3,6 @@ package tree
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -554,9 +553,9 @@ func (s *sharedEntryAttributes) populateChoiceCaseResolvers(_ context.Context) e
 	// if choice/cases exist, process it
 	for _, choiceResolver := range s.choicesResolvers {
 		for _, elem := range choiceResolver.GetElementNames() {
-			highestWODeleted := int32(math.MaxInt32)
-			highestOrphaned := int32(math.MaxInt32)
-			highestWONew := int32(math.MaxInt32)
+			highestWODeleted := types.LowestPrecedence
+			highestOrphaned := types.LowestPrecedence
+			highestWONew := types.LowestPrecedence
 			inRunning := false
 
 			child, childExists := s.childs.GetEntry(elem)
@@ -565,7 +564,7 @@ func (s *sharedEntryAttributes) populateChoiceCaseResolvers(_ context.Context) e
 				highestWODeleted = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterWithoutDeleted)
 				highestOrphaned = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterOrphaned)
 				highestWONew = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterWithoutNew)
-				inRunning = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterRunning) < math.MaxInt32
+				inRunning = ops.GetHighestPrecedenceValueOfBranch(child, api.HighestPrecedenceFilterRunning).Wins(types.LowestPrecedence)
 			}
 			choiceResolver.SetValue(elem, highestWODeleted, highestOrphaned, highestWONew, inRunning)
 		}

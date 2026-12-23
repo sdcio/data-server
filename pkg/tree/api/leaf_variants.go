@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"iter"
-	"math"
 	"sync"
 
 	treeconsts "github.com/sdcio/data-server/pkg/tree/consts"
@@ -250,13 +249,15 @@ func (lv *LeafVariants) RemainsToExist() bool {
 	return defaultOrRunningExists
 }
 
-func (lv *LeafVariants) GetHighestPrecedenceValue(filter HighestPrecedenceFilter) int32 {
+// GetHighestPrecedenceValue returns the Precedence of the winning non-default
+// LeafEntry accepted by filter, or types.LowestPrecedence if there is none.
+func (lv *LeafVariants) GetHighestPrecedenceValue(filter HighestPrecedenceFilter) types.Precedence {
 	lv.lesMutex.RLock()
 	defer lv.lesMutex.RUnlock()
-	result := int32(math.MaxInt32)
+	result := types.LowestPrecedence
 	for _, e := range lv.les {
-		if filter(e) && e.Owner() != treeconsts.DefaultsIntentName && e.Priority() < result {
-			result = e.Priority()
+		if filter(e) && e.Owner() != treeconsts.DefaultsIntentName && e.Precedence().Wins(result) {
+			result = e.Precedence()
 		}
 	}
 	return result
@@ -323,7 +324,7 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 	// precedence one without the delete flag, the fallback when highest is deleted.
 	var highest, secondHighest *LeafEntry
 	for _, e := range lv.les {
-		if highest == nil || highest.Priority() > e.Priority() {
+		if highest == nil || e.Precedence().Wins(highest.Precedence()) {
 			highest = e
 		}
 	}
@@ -331,7 +332,7 @@ func (lv *LeafVariants) GetHighestPrecedence(onlyNewOrUpdated bool, includeDefau
 		if e == highest || e.GetDeleteFlag() {
 			continue
 		}
-		if secondHighest == nil || secondHighest.Priority() > e.Priority() {
+		if secondHighest == nil || e.Precedence().Wins(secondHighest.Precedence()) {
 			secondHighest = e
 		}
 	}
@@ -382,11 +383,11 @@ func (lv *LeafVariants) GetRemaining() *LeafEntry {
 	for _, l := range lv.les {
 		switch {
 		case !l.GetDeleteFlag():
-			if remaining == nil || l.Priority() < remaining.Priority() {
+			if remaining == nil || l.Precedence().Wins(remaining.Precedence()) {
 				remaining = l
 			}
 		case l.GetDeleteOnlyIntendedFlag():
-			if orphaned == nil || l.Priority() < orphaned.Priority() {
+			if orphaned == nil || l.Precedence().Wins(orphaned.Precedence()) {
 				orphaned = l
 			}
 		}
@@ -511,15 +512,13 @@ func (lv *LeafVariants) GetDeviations(ctx context.Context, ch chan<- *types.Devi
 			highest = le
 			continue
 		}
-		// if precedence of actual (le) is higher then highest
-		// replace highest with it
-		if le.Priority() < highest.Priority() {
+		// if actual (le) wins over highest, replace highest with it
+		if le.Precedence().Wins(highest.Precedence()) {
 			de := types.NewDeviationEntry(highest.Owner(), types.DeviationReasonOverruled, sdcpbPath).SetExpectedValue(highest.Value())
 			overruled = append(overruled, de)
 			highest = le
-		}
-		// if precedence of actual (le) is lower then le needs to be added to overruled
-		if le.Priority() >= highest.Priority() {
+		} else {
+			// otherwise le is overruled
 			de := types.NewDeviationEntry(le.Owner(), types.DeviationReasonOverruled, sdcpbPath).SetExpectedValue(le.Value())
 			overruled = append(overruled, de)
 		}
