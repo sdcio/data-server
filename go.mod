@@ -24,12 +24,12 @@ require (
 	github.com/sdcio/logger v0.0.4
 	github.com/sdcio/schema-server v0.0.35
 	github.com/sdcio/sdc-protos v0.0.58-0.20261215120059-03ed1253deff
-	github.com/sdcio/yang-parser v0.0.12
+	github.com/sdcio/yang-parser v0.0.13-0.20260901111656-ee8fd4a9f2fd
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/mock v0.6.0
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v2 v2.4.0
@@ -95,7 +95,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/exp v0.0.0-20251009144603-d2f985daa21b // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
