@@ -17,6 +17,7 @@ import (
 	"github.com/sdcio/data-server/pkg/config"
 	schemaClient "github.com/sdcio/data-server/pkg/datastore/clients/schema"
 	"github.com/sdcio/data-server/pkg/datastore/target"
+	dstypes "github.com/sdcio/data-server/pkg/datastore/types"
 	"github.com/sdcio/data-server/pkg/pool"
 	"github.com/sdcio/data-server/pkg/tree"
 	"github.com/sdcio/data-server/pkg/tree/consts"
@@ -533,6 +534,7 @@ func newPerformRevertFixture(t *testing.T, ctrl *gomock.Controller) *performReve
 			close(intentChan)
 			close(errChan)
 		}).AnyTimes()
+	ccb.EXPECT().RunningModify(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 	sbi := mocktarget.NewMockTarget(ctrl)
 	dmutex := &sync.Mutex{}
@@ -834,5 +836,40 @@ func TestSyncTree_ConcurrentGetIntentAndApplyToRunning(t *testing.T) {
 	close(errCh)
 	for err := range errCh {
 		t.Fatalf("concurrent operation failed: %v", err)
+	}
+}
+
+// TestPerformRevert_DeleteAfterRevertRemovesRevertedConfig is the regression for
+// running going stale after a revert: once Sync Revert re-created intent1's
+// config on the device, a Transaction deleting intent1 must delete that config
+// from the device instead of leaving it behind as unhandled config.
+func TestPerformRevert_DeleteAfterRevertRemovesRevertedConfig(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	f := newPerformRevertFixture(t, ctrl)
+	ctx := context.Background()
+
+	f.sbi.EXPECT().Set(gomock.Any(), gomock.Any()).Return(&sdcpb.SetDataResponse{}, nil).Times(1)
+	if err := f.ds.performRevert(ctx, f.revertTree); err != nil {
+		t.Fatalf("performRevert() error = %v, want nil", err)
+	}
+
+	tr := dstypes.NewTransaction("delete-intent1", nil)
+	ti := dstypes.NewTransactionIntent("intent1", 10)
+	ti.SetDeleteFlag()
+	if err := tr.AddTransactionIntent(ti, dstypes.TransactionIntentNew); err != nil {
+		t.Fatal(err)
+	}
+	outcome := newTransactionOutcome(tr)
+	if err := f.ds.lowlevelTransactionSet(ctx, tr, outcome, true); err != nil {
+		t.Fatalf("lowlevelTransactionSet() error = %v", err)
+	}
+
+	want := []string{"/interface[name=ethernet-1/1]"}
+	got := make([]string, 0, len(outcome.result.Delete))
+	for _, p := range outcome.result.Delete {
+		got = append(got, p.ToXPath(false))
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("deletes after revert mismatch (-want +got):\n%s", diff)
 	}
 }
