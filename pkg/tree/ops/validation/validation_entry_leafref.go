@@ -2,6 +2,7 @@ package validation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -56,9 +57,16 @@ func breadthSearch(ctx context.Context, e api.Entry, sdcpbPath *sdcpb.Path) ([]a
 			return nil, err
 		}
 
+		var missing error
 		// we need to do the forwarding for all the already lookedup paths
 		for _, entry := range processEntries {
 			entry, err = ops.NavigateSdcpbPath(ctx, entry, &sdcpb.Path{Elem: []*sdcpb.PathElem{sdcpb.NewPathElem(elem.Name, nil)}})
+			if errors.Is(err, ops.ErrNavigateSdcpbPathNotFound) {
+				// Not every list entry has to have the node, another one can still
+				// hold the reference.
+				missing = err
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -91,6 +99,12 @@ func breadthSearch(ctx context.Context, e api.Entry, sdcpbPath *sdcpb.Path) ([]a
 					resultEntries = append(resultEntries, c)
 				}
 			}
+		}
+		if len(resultEntries) == 0 && missing != nil {
+			if len(processEntries) == 1 {
+				return nil, missing
+			}
+			return nil, fmt.Errorf("%w: %s does not exist or is being deleted in all %d entries that were searched", ops.ErrNavigateSdcpbPathNotFound, elem.Name, len(processEntries))
 		}
 		processEntries = resultEntries
 		count++
