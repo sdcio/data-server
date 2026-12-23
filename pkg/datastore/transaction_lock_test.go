@@ -58,14 +58,14 @@ func newLockTestDatastore(t *testing.T) (*Datastore, *mocktarget.MockTarget, *mo
 	}
 
 	ds := &Datastore{
-		config:        &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
-		syncTreeMutex: &sync.RWMutex{},
-		syncTree:      syncTree,
-		taskPool:      pl,
-		cacheClient:   ccb,
-		sbi:           sbi,
-		dmutex:        &sync.Mutex{},
-		schemaClient:  scb,
+		config:             &config.DatastoreConfig{Validation: config.NewValidationConfig(), Name: "test-ds"},
+		syncTreeMutex:      &sync.RWMutex{},
+		syncTree:           syncTree,
+		taskPool:           pl,
+		cacheClient:        ccb,
+		sbi:                sbi,
+		dmutex:             &sync.Mutex{},
+		schemaClient:       scb,
 	}
 	ds.transactionManager = types.NewTransactionManager(NewDatastoreRollbackAdapter(ds), types.WithAutoRollbackLock(ds.dmutex))
 	return ds, sbi, ccb
