@@ -185,12 +185,12 @@ github.com/scrapli/scrapligo v1.4.5 h1:gU6RdvgocqKl53UQUNDhd7xF0dU3AL8xg+Vxh0Fm/
 github.com/scrapli/scrapligo v1.4.5/go.mod h1:pOWxVyPsQRrWTrkoSSDg05tjOqtWfLffAZtAsCc0w3M=
 github.com/sdcio/cache v0.0.39 h1:8Vk5pJueBrp4fK58aC+c9pkOtUcI2GNDp/9iuJA2Ko8=
 github.com/sdcio/cache v0.0.39/go.mod h1:sOhPItnWwrdr3b8QwPTrXxEk3PtcnHkhL1KQ+ey3wzs=
-github.com/sdcio/goyang v1.6.2-2 h1:qfeUKBmoKpiKAruuEc3+V8wgHKP/n1jRDEnTy23knV8=
-github.com/sdcio/goyang v1.6.2-2/go.mod h1:5WolITjek1NF8yrNERyVZ7jqjOClJTpO8p/+OwmETM4=
+github.com/sdcio/goyang v1.6.2-2.0.20260925142539-794212b03b40 h1:oElNMs30DMylv8DLQ9SRTOy3kc49gdI4dxPba3RPPug=
+github.com/sdcio/goyang v1.6.2-2.0.20260925142539-794212b03b40/go.mod h1:5WolITjek1NF8yrNERyVZ7jqjOClJTpO8p/+OwmETM4=
 github.com/sdcio/logger v0.0.4 h1:VIKQZYRTAQm4JM5UXQcrlE6XULWAWaxaV2oxUoo5RZc=
 github.com/sdcio/logger v0.0.4/go.mod h1:i3UB6SyEjoMTMDCGKIQo69aVoDEFGZp1lWCXj4rhCw8=
-github.com/sdcio/schema-server v0.0.35 h1:c9MFPKxAJdKbOTHlfVg14MZ8lzRdJnjXNO0fDOdL8Sk=
-github.com/sdcio/schema-server v0.0.35/go.mod h1:gW+ttrI1S1bs35z1Dlpea1iFNOonkRFBtHEUHG3K3IE=
+github.com/sdcio/schema-server v0.0.36-0.20261216091608-2e3b9e98f956 h1:cXtePq1MnXaept6DgR6VeFluiayQEwxV/V/HCUqAKF4=
+github.com/sdcio/schema-server v0.0.36-0.20261216091608-2e3b9e98f956/go.mod h1:b5ssPkaVpvNRuU48Mbq9MduuGIrgs4MsxSrqqTJkiRs=
 github.com/sdcio/sdc-protos v0.0.57 h1:G7dyja3hgKEm6FU0XOAbzrYpCT41rZqxJ9ahPIgUY84=
 github.com/sdcio/sdc-protos v0.0.57/go.mod h1:tvPQh29ZhMJPyHPdRcorkP1mnLS9lptJTQ782wiTlmY=
 github.com/sdcio/yang-parser v0.0.13-0.20260901111656-ee8fd4a9f2fd h1:uZorGLxk20lxOwV1uq/OpLaV7cUEL9V9CQG6J4g0DVA=

@@ -84,7 +84,7 @@ func validateMandatoryOnInstance(ctx context.Context, e api.Entry, attributes []
 	// iterate over the attributes make sure any of these exists
 	for _, attr := range attributes {
 		// first check if the mandatory value is set via the intent, e.g. part of the tree already
-		v, existsInTree = e.GetChilds(types.DescendMethodActiveChilds)[attr]
+		v, existsInTree = api.LookupChildByLocalName(e.GetChilds(types.DescendMethodActiveChilds), attr)
 		// if exists and remains to Exist
 		if existsInTree && v.RemainsToExist() {
 			// set success to true and break the loop
