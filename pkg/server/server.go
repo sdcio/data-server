@@ -67,6 +67,7 @@ type Server struct {
 	// constructed once schemaClient is known, see createSchemaClient.
 	schemaRegistry *schemaClient.Registry
 	cacheClient    cache.Client
+	cacheConn      *grpc.ClientConn
 
 	gnmiOpts []grpc.DialOption
 }
@@ -346,6 +347,9 @@ func (s *Server) ServeHTTP(ctx context.Context) {
 func (s *Server) Stop() {
 	s.srv.Stop()
 	s.datastores.StopAll(s.ctx)
+	if s.cacheConn != nil {
+		_ = s.cacheConn.Close()
+	}
 	s.cfn()
 }
 

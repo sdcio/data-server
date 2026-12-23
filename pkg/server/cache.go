@@ -22,6 +22,7 @@ import (
 
 	cconfig "github.com/sdcio/cache/pkg/config"
 	"github.com/sdcio/data-server/pkg/cache"
+	"github.com/sdcio/data-server/pkg/cache/configserver"
 	"github.com/sdcio/data-server/pkg/config"
 	logf "github.com/sdcio/logger"
 )
@@ -43,6 +44,13 @@ START:
 			time.Sleep(time.Second)
 			goto START
 		}
+	case config.CacheTypeConfigServer:
+		err = s.createConfigServerCacheClient(ctx)
+		if err != nil {
+			log.Error(err, "failed to initialize a config-server cache client")
+			time.Sleep(time.Second)
+			goto START
+		}
 	}
 }
 
@@ -56,4 +64,23 @@ func (s *Server) createLocalCacheClient(ctx context.Context) error {
 	})
 	log.Info("local cache created")
 	return err
+}
+
+// createConfigServerCacheClient wires the colocated config-server
+// controller's local ConfigReadService (ticket 07) in as the real-intent
+// backend, per the ADR's "New cache.Client implementation" section:
+// real Intents are read through configserver.GRPCConfigReader, "running"
+// stays independent in-memory state owned by cache.ConfigServerCache itself.
+func (s *Server) createConfigServerCacheClient(ctx context.Context) error {
+	log := logf.FromContext(ctx)
+	log.Info("initializing config-server cache client", "address", s.config.Cache.Address)
+	cc, err := configserver.Dial(s.config.Cache.Address)
+	if err != nil {
+		return err
+	}
+	s.cacheConn = cc
+	reader := configserver.NewGRPCConfigReader(cc)
+	s.cacheClient = cache.NewConfigServerClient(reader)
+	log.Info("config-server cache client created")
+	return nil
 }

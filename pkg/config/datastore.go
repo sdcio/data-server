@@ -145,8 +145,9 @@ type SyncProtocol struct {
 }
 
 const (
-	CacheTypeLocal  = "local"
-	CacheTypeRemote = "remote"
+	CacheTypeLocal        = "local"
+	CacheTypeRemote       = "remote"
+	CacheTypeConfigServer = "config-server"
 )
 
 type CacheConfig struct {
@@ -155,7 +156,10 @@ type CacheConfig struct {
 	// Local cache attr
 	StoreType string `yaml:"store-type,omitempty" json:"store-type,omitempty"`
 	Dir       string `yaml:"dir,omitempty" json:"dir,omitempty"`
-	// Remote cache attr
+	// Remote cache attr; also doubles as the config-server cache attr:
+	// address of the colocated config-server controller's local
+	// ConfigReadService (see the ADR's "New cache.Client implementation"
+	// section).
 	Address string `yaml:"address,omitempty" json:"address,omitempty"`
 }
 
@@ -276,6 +280,13 @@ func (c *CacheConfig) validateSetDefaults() error {
 		}
 		if c.Dir == "" {
 			c.Dir = defaultCacheDir
+		}
+	case CacheTypeConfigServer:
+		if c.Address == "" {
+			return errors.New("missing config-server cache address")
+		}
+		if _, _, err := net.SplitHostPort(c.Address); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("unknown cache type: %q", c.Type)
