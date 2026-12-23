@@ -98,28 +98,24 @@ func breadthSearch(ctx context.Context, e api.Entry, sdcpbPath *sdcpb.Path) ([]a
 	return resultEntries, nil
 }
 
-// navigateLeafRef
+// leafrefType returns the type of a leaf or leaf-list that is a leafref, else nil.
+func leafrefType(e api.Entry) *sdcpb.SchemaLeafType {
+	for _, slt := range []*sdcpb.SchemaLeafType{
+		e.GetSchema().GetField().GetType(),
+		e.GetSchema().GetLeaflist().GetType(),
+	} {
+		if slt.GetLeafref() != "" {
+			return slt
+		}
+	}
+	return nil
+}
+
+// navigateLeafRef returns the entries that the leafref e points to, selected by
+// the remaining value of e.
 func navigateLeafRef(ctx context.Context, e api.Entry) ([]api.Entry, error) {
-
-	// leafref path takes as an argument a string that MUST refer to a leaf or leaf-list node.
-	// e.g.
-	// leaf foo {
-	//   type leafref {
-	//     path "/bar/baz";
-	//   }
-	// }
-	// the runtime semantics are:
-	// If /bar/baz resolves to a leaf, then foo must have exactly the same value as that leaf.
-	// If /bar/baz resolves to a leaf-list, then foo must have a value equal to one of the existing entries in that leaf-list.
-	// Thus, the "pointer" is not to the entire leaf-list node, but to one instance of it, selected by value.
-
-	var lref string
-	switch {
-	case e.GetSchema().GetField().GetType().GetLeafref() != "":
-		lref = e.GetSchema().GetField().GetType().GetLeafref()
-	case e.GetSchema().GetLeaflist().GetType().GetLeafref() != "":
-		lref = e.GetSchema().GetLeaflist().GetType().GetLeafref()
-	default:
+	slt := leafrefType(e)
+	if slt == nil {
 		return nil, fmt.Errorf("error not a leafref %s", e.SdcpbPath())
 	}
 
@@ -127,40 +123,42 @@ func navigateLeafRef(ctx context.Context, e api.Entry) ([]api.Entry, error) {
 	if lv == nil {
 		return nil, fmt.Errorf("no leafvariant found")
 	}
-	// value of node with type leafref
-	tv := lv.Value()
 
+	candidates, err := leafrefCandidates(ctx, e, slt.GetLeafref())
+	if err != nil {
+		return nil, err
+	}
+	return matchLeafrefValue(candidates, lv.Value())
+}
+
+// leafrefCandidates returns every remaining entry the leafref path lref of e
+// leads to, regardless of its value.
+func leafrefCandidates(ctx context.Context, e api.Entry, lref string) ([]api.Entry, error) {
 	lrefPath, err := sdcpb.ParsePath(lref)
 	if err != nil {
 		return nil, err
 	}
+	return breadthSearch(ctx, e, lrefPath)
+}
 
-	foundEntries, err := breadthSearch(ctx, e, lrefPath)
-	if err != nil {
-		return nil, err
-	}
-
+// matchLeafrefValue returns the candidates holding the single value tv. A
+// leaf-list candidate matches if any of its elements equals tv.
+func matchLeafrefValue(candidates []api.Entry, tv *sdcpb.TypedValue) ([]api.Entry, error) {
 	var resultEntries []api.Entry
 
-	for _, e := range foundEntries {
-		r := e.GetLeafVariants().GetRemaining()
+	for _, c := range candidates {
+		r := c.GetLeafVariants().GetRemaining()
 		if r == nil {
-			return nil, fmt.Errorf("no leafvariant found for entry %s", e.SdcpbPath())
+			return nil, fmt.Errorf("no leafvariant found for entry %s", c.SdcpbPath())
 		}
-		// Value of the resolved leafref
 		refVal := r.Value()
-		var vals []*sdcpb.TypedValue
-
-		switch tVal := refVal.Value.(type) {
-		case *sdcpb.TypedValue_LeaflistVal:
-			vals = append(vals, tVal.LeaflistVal.GetElement()...)
-		default:
-			vals = append(vals, refVal)
+		vals := []*sdcpb.TypedValue{refVal}
+		if ll := refVal.GetLeaflistVal(); ll != nil {
+			vals = ll.GetElement()
 		}
-		// loop through possible values of found reference (leaf -> 1 value, leaf-list -> 1+ values)
 		for _, val := range vals {
 			if val.Equal(tv) {
-				resultEntries = append(resultEntries, e)
+				resultEntries = append(resultEntries, c)
 				break
 			}
 		}
@@ -211,6 +209,11 @@ func validateLeafRefs(ctx context.Context, e api.Entry, resultChan chan<- *types
 		return
 	}
 
+	if e.GetSchema().GetLeaflist() != nil {
+		validateLeafListLeafRefs(ctx, e, resultChan, stats)
+		return
+	}
+
 	lref := e.GetSchema().GetField().GetType().GetLeafref()
 	if e.GetSchema() == nil || lref == "" {
 		return
@@ -249,12 +252,62 @@ func validateLeafRefs(ctx context.Context, e api.Entry, resultChan chan<- *types
 	stats.Add(types.StatTypeLeafRef, 1)
 }
 
+// validateLeafListLeafRefs checks each element of a leafref leaf-list on its own
+// and reports one finding per element without a remaining target.
+func validateLeafListLeafRefs(ctx context.Context, e api.Entry, resultChan chan<- *types.ValidationResultEntry, stats *types.ValidationStats) {
+	slt := leafrefType(e)
+	if slt == nil {
+		return
+	}
+	lv := e.GetLeafVariants().GetRemaining()
+	if lv == nil {
+		return
+	}
+	elements := lv.Value().GetLeaflistVal().GetElement()
+	if len(elements) == 0 {
+		return
+	}
+
+	path := e.SdcpbPath().ToXPath(false)
+	lref := slt.GetLeafref()
+	candidates, lookupErr := leafrefCandidates(ctx, e, lref)
+
+	resolved := true
+	for _, element := range elements {
+		var matches []api.Entry
+		err := lookupErr
+		if err == nil {
+			matches, err = matchLeafrefValue(candidates, element)
+		}
+		if err == nil && len(matches) > 0 && !matches[0].ShouldDelete() {
+			continue
+		}
+		resolved = false
+
+		if slt.GetOptionalInstance() {
+			sendToOwners(resultChan, leafOwners(e, lv), optionalLeafrefError(path, element, lref), types.ValidationResultEntryTypeWarning)
+			continue
+		}
+		finding := fmt.Errorf("missing leaf reference: failed resolving leafref %s for %s value %s", lref, path, element.ToString())
+		if err != nil {
+			finding = fmt.Errorf("%w: %w", finding, err)
+		}
+		sendToOwners(resultChan, leafOwners(e, lv), finding, types.ValidationResultEntryTypeError)
+	}
+	if resolved {
+		stats.Add(types.StatTypeLeafRef, 1)
+	}
+}
+
+func optionalLeafrefError(path string, value *sdcpb.TypedValue, lref string) error {
+	return fmt.Errorf("leafref %s value %s unable to resolve non-mandatory reference %s", path, value.ToString(), lref)
+}
+
 func generateOptionalWarning(ctx context.Context, s api.Entry, lref string, resultChan chan<- *types.ValidationResultEntry) {
 	lrefval := s.GetLeafVariants().GetRemaining()
 	if lrefval == nil {
 		logger.FromContext(ctx).Error(ErrValidation, "optional leafref check skipped, no leafvariant found", "path", s.SdcpbPath().ToXPath(false))
 		return
 	}
-	tvVal := lrefval.Value()
-	sendToOwners(resultChan, leafOwners(s, lrefval), fmt.Errorf("leafref %s value %s unable to resolve non-mandatory reference %s", s.SdcpbPath().ToXPath(false), tvVal.ToString(), lref), types.ValidationResultEntryTypeWarning)
+	sendToOwners(resultChan, leafOwners(s, lrefval), optionalLeafrefError(s.SdcpbPath().ToXPath(false), lrefval.Value(), lref), types.ValidationResultEntryTypeWarning)
 }

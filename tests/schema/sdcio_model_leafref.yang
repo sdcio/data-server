@@ -18,5 +18,21 @@ module sdcio_model_leafref {
         require-instance false;
       }
     }
+    leaf-list leafref-list {
+      type leafref {
+        path "/interface/name";
+      }
+    }
+    leaf-list leafref-list-optional {
+      type leafref {
+        path "/interface/name";
+        require-instance false;
+      }
+    }
+    leaf-list leafref-list-to-list {
+      type leafref {
+        path "/leafref-list-optional";
+      }
+    }
   }
 }
