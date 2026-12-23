@@ -144,6 +144,11 @@ type SyncProtocol struct {
 	Encoding string        `yaml:"encoding,omitempty" json:"encoding,omitempty"`
 }
 
+const (
+	CacheTypeLocal  = "local"
+	CacheTypeRemote = "remote"
+)
+
 type CacheConfig struct {
 	// cache type: "local" or "remote"
 	Type string `yaml:"type,omitempty" json:"type,omitempty"`
@@ -253,8 +258,11 @@ func (s *SyncProtocol) validateSetDefaults() error {
 }
 
 func (c *CacheConfig) validateSetDefaults() error {
+	if c.Type == "" {
+		c.Type = defaultCacheType
+	}
 	switch c.Type {
-	case "remote":
+	case CacheTypeRemote:
 		if c.Address == "" {
 			c.Address = defaultRemoteCacheAddress
 		}
@@ -262,16 +270,15 @@ func (c *CacheConfig) validateSetDefaults() error {
 		if err != nil {
 			return err
 		}
-	default:
-		if c.Type != defaultCacheType {
-			c.Type = defaultCacheType
-		}
+	case CacheTypeLocal:
 		if c.StoreType == "" {
 			c.StoreType = defaultStoreType
 		}
 		if c.Dir == "" {
 			c.Dir = defaultCacheDir
 		}
+	default:
+		return fmt.Errorf("unknown cache type: %q", c.Type)
 	}
 	return nil
 }

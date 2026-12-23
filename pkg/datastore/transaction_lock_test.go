@@ -15,6 +15,8 @@ import (
 	"github.com/sdcio/data-server/pkg/pool"
 	"github.com/sdcio/data-server/pkg/tree"
 	"github.com/sdcio/data-server/pkg/tree/consts"
+	"github.com/sdcio/data-server/pkg/tree/importer"
+	treeproto "github.com/sdcio/data-server/pkg/tree/importer/proto"
 	treetypes "github.com/sdcio/data-server/pkg/tree/types"
 	"github.com/sdcio/data-server/pkg/utils/testhelper"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
@@ -39,12 +41,12 @@ func newLockTestDatastore(t *testing.T) (*Datastore, *mocktarget.MockTarget, *mo
 	ccb := mockcacheclient.NewMockCacheClientBound(ctrl)
 	ccb.EXPECT().
 		IntentGetAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- *tree_persist.Intent, errChan chan<- error) {
+		DoAndReturn(func(_ context.Context, _ []string, intentChan chan<- importer.IntentAdapter, errChan chan<- error) {
 			close(intentChan)
 			close(errChan)
 		}).AnyTimes()
-	ccb.EXPECT().IntentGet(gomock.Any(), consts.RunningIntentName).
-		Return(&tree_persist.Intent{IntentName: consts.RunningIntentName}, nil).AnyTimes()
+	ccb.EXPECT().RunningGet(gomock.Any()).
+		Return(treeproto.NewProtoTreeImporter(&tree_persist.Intent{IntentName: consts.RunningIntentName}), nil).AnyTimes()
 
 	sbi := mocktarget.NewMockTarget(ctrl)
 

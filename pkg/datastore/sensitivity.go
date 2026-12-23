@@ -6,10 +6,11 @@ import (
 	"github.com/sdcio/data-server/pkg/cache"
 	"github.com/sdcio/data-server/pkg/datastore/types"
 	"github.com/sdcio/data-server/pkg/tree/api"
+	"github.com/sdcio/data-server/pkg/tree/consts"
+	"github.com/sdcio/data-server/pkg/tree/importer"
 	"github.com/sdcio/data-server/pkg/tree/ops"
 	"github.com/sdcio/data-server/pkg/tree/sensitive"
 	sdcpb "github.com/sdcio/sdc-protos/sdcpb"
-	"github.com/sdcio/sdc-protos/tree_persist"
 )
 
 // northboundSensitivity owns the datastore's Live Sensitive Path Index lifecycle
@@ -32,13 +33,13 @@ func (s *northboundSensitivity) checker() sensitive.PathChecker {
 
 // Rebuild loads every cached intent's sensitive_paths into the live index once
 // at datastore startup, before the first northbound read.
-func (s *northboundSensitivity) Rebuild(ctx context.Context, cc cache.CacheClientBound) error {
+func (s *northboundSensitivity) Rebuild(ctx context.Context, cc cache.BoundIntentReader) error {
 	if s == nil || s.index == nil {
 		return nil
 	}
-	return forEachIntent(ctx, cc, nil, func(intent *tree_persist.Intent) error {
+	return forEachIntent(ctx, cc, []string{consts.RunningIntentName}, func(intent importer.IntentAdapter) error {
 		if len(intent.GetSensitivePaths()) > 0 {
-			s.index.Set(intent.GetIntentName(), intent.GetSensitivePaths())
+			s.index.Set(intent.GetName(), intent.GetSensitivePaths())
 		}
 		return nil
 	})
